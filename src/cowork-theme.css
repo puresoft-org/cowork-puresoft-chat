@@ -1,0 +1,16 @@
+/* Map standard MCP Apps / Cowork CSS variables onto Puresoft Chat tokens when provided. */
+:root {
+  --orca-background: var(--color-background-primary, light-dark(#f8f9fa, #191e21));
+  --orca-foreground: var(--color-text-primary, light-dark(#222a2d, #ecf3f1));
+  --orca-card: var(--color-background-secondary, light-dark(#ffffff, #21282c));
+  --orca-card-foreground: var(--color-text-primary, var(--orca-foreground));
+  --orca-muted: var(--color-background-tertiary, light-dark(#f0f3f5, #30393e));
+  --orca-muted-foreground: var(--color-text-secondary, light-dark(#5f6d73, #acbdc3));
+  --orca-border: var(--color-border-primary, color-mix(in srgb, var(--orca-foreground) 12%, transparent));
+  --orca-font-sans: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", system-ui, sans-serif);
+  --orca-font-mono: var(--font-mono, "Cascadia Mono", Consolas, monospace);
+}
+html, body {
+  width: 100%;
+  height: 100%;
+}

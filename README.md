@@ -1,0 +1,46 @@
+# Puresoft Chat for Tuanjie Cowork
+
+在 Tuanjie Cowork 右侧栏收发私聊和群聊消息、粘贴图片、管理表情包，并在多个工作区之间共享登录状态。
+
+## 一行安装
+
+请先安装 Tuanjie Cowork，确认终端能运行 `codely` 和 Node.js 22 或更高版本。核对仓库来源后执行以下命令，其中 `--consent` 会跳过安装确认。
+
+```sh
+codely extensions install https://github.com/YoungTreeTree/cowork-puresoft-chat --scope user --consent
+```
+
+仓库已包含扩展清单和运行文件。安装用户无需克隆其他仓库、运行 npm 或修改 Cowork 安装目录。
+
+## 使用 Personal Key 登录
+
+1. 在 Puresoft Chat 客户端打开「设置 → 账号安全」，生成并复制 Personal Key。
+2. 在 Cowork 右侧栏打开「Puresoft 聊天」。默认连接 `https://kr.puresoft.dpdns.org/chat`。使用自建服务时，先在扩展数据目录的 `settings.json` 中把 `serverUrl` 设为受信任的 HTTPS 服务地址并重启扩展。
+3. 在面板的 Personal Key 输入框粘贴密钥，点击「登录」。请勿把密钥发到聊天中。可在面板中点击「退出登录」清除本地会话。
+
+## 本地数据与通知
+
+- 每个工作区通过标准输入输出启动一个 MCP 服务。同一扩展数据目录下的工作区共享一个本地进程，统一管理 WebSocket 连接和会话续期。插件工具仅供 MCP App 面板调用。
+- Windows 通过命名管道和本地进程通信，通过 DPAPI 加密 `secrets.json` 并限制访问权限。macOS 和 Linux 通过 Unix 套接字通信，`secrets.json` 以明文保存会话凭据，文件权限为 `0600`。首次读取旧文件时会收紧过宽的权限。
+- Windows 下，所有聊天面板不可见时，私聊和群聊提及会触发系统通知。可在扩展数据目录的 `settings.json` 中配置 `"notifications": false` 关闭通知。
+
+## 源码开发与验证
+
+```sh
+git clone https://github.com/YoungTreeTree/cowork-puresoft-chat.git
+cd cowork-puresoft-chat
+npm ci
+npm run typecheck
+npm run build
+npm test
+```
+
+开发环境使用 Node.js ≥ 22 和 npm。`npm ci` 会为开发脚本安装固定版本的 Node.js 22，以便早期 22.x 版本也能运行需要 TypeScript 转换参数的命令。
+
+- `vendor/chat-core/` 包含从 [Orca 插件](https://github.com/YoungTreeTree/orca-puresoft-chat) 1.5.3 复用的聊天界面、逻辑和用户 SDK。`src/` 包含 Cowork 宿主适配、共享进程和 MCP 服务。
+- 构建在仓库根目录生成 `gemini-extension.json`、`bundle/server.js` 和 `bundle/app.html`。更新源码后请同时提交这些文件。
+- 如需在已安装扩展的 Cowork 工作区验证面板和事件推送，运行 `npm run smoke -- --skip-install --workspace "<workspace>" --session "<session-id>"`。省略 `--skip-install` 会用本地版本重新安装用户级扩展。
+
+## 许可
+
+[MIT](./LICENSE) · Copyright (c) 2026 YoungTreeTree

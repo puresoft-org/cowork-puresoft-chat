@@ -1,0 +1,228 @@
+import { execFile } from 'node:child_process'
+import type { ChatEvent } from '../vendor/chat-core/chat-protocol.ts'
+import type { ConversationSummary, Message, User } from '../vendor/chat-core/sdk/types.ts'
+
+export interface ToastPayload {
+  title: string
+  body: string
+  tag: string
+  group: string
+}
+
+export type ToastDeliverer = (payload: ToastPayload) => Promise<void>
+
+const COWORK_AUMID = 'dev.codelycowork.desktop'
+const FALLBACK_PS_AUMID = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'
+
+const PS_TOAST_SCRIPT = Buffer.from([
+  '$ms = New-Object System.IO.MemoryStream',
+  '[Console]::OpenStandardInput().CopyTo($ms)',
+  '$payload = [System.Text.Encoding]::UTF8.GetString($ms.ToArray()) | ConvertFrom-Json',
+  '[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null',
+  '[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null',
+  '$title = [System.Security.SecurityElement]::Escape([string]$payload.title)',
+  '$body = [System.Security.SecurityElement]::Escape([string]$payload.body)',
+  '$xmlStr = "<toast><visual><binding template=""ToastGeneric""><text>$title</text><text>$body</text></binding></visual></toast>"',
+  '$xml = New-Object Windows.Data.Xml.Dom.XmlDocument',
+  '$xml.LoadXml($xmlStr)',
+  '$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)',
+  'if ($payload.tag) { $toast.Tag = [string]$payload.tag }',
+  'if ($payload.group) { $toast.Group = [string]$payload.group }',
+  `$appIds = @('${COWORK_AUMID}', '${FALLBACK_PS_AUMID}')`,
+  'foreach ($id in $appIds) {',
+  '  try {',
+  '    $notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($id)',
+  '    $notifier.Show($toast)',
+  '    break',
+  '  } catch {}',
+  '}',
+].join('\n'), 'utf16le').toString('base64')
+
+export function deliverWindowsToast(payload: ToastPayload): Promise<void> {
+  if (process.platform !== 'win32') return Promise.resolve()
+  return new Promise((resolve, reject) => {
+    const child = execFile('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-WindowStyle',
+      'Hidden',
+      '-EncodedCommand',
+      PS_TOAST_SCRIPT,
+    ], {
+      windowsHide: true,
+      timeout: 15_000,
+    }, (error, _stdout, stderr) => {
+      if (error) {
+        reject(new Error(`Toast delivery failed: ${stderr?.trim() || error.message}`))
+        return
+      }
+      resolve()
+    })
+    child.stdin?.on('error', () => {})
+    child.stdin?.end(Buffer.from(JSON.stringify(payload), 'utf8'))
+  })
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function isMentioningUser(content: string, me: Pick<User, 'username' | 'display_name'>): boolean {
+  if (!content || !content.includes('@')) return false
+  const tokens = [me.username?.trim(), me.display_name?.trim()].filter((t): t is string => Boolean(t))
+  for (const token of tokens) {
+    const re = new RegExp(`(?:^|[\\s\\p{P}])@${escapeRegExp(token)}(?=$|[\\s\\p{P}])`, 'iu')
+    if (re.test(content)) return true
+  }
+  return false
+}
+
+export function formatNotificationPreview(message: Message): string {
+  if (message.type === 'sticker') return '[表情]'
+  const prefix = message.type === 'image' ? '[图片] ' : message.type === 'video' ? '[视频] ' : ''
+  const raw = (prefix + (message.content || '')).replace(/\s+/g, ' ').trim()
+  if (!raw) return '发来一条新消息'
+  return raw.length > 120 ? raw.slice(0, 119) + '…' : raw
+}
+
+export interface BackgroundNotifierOptions {
+  hasVisibleClient: () => boolean
+  isEnabled: () => Promise<boolean>
+  deliver?: ToastDeliverer
+  now?: () => number
+  cooldownMs?: number
+  globalMinIntervalMs?: number
+  log?: (message: string) => void
+}
+
+interface TrackedConversation {
+  id: string
+  type: 'dm' | 'group'
+  title: string
+}
+
+export class BackgroundToastNotifier {
+  private readonly hasVisibleClient: () => boolean
+  private readonly isEnabled: () => Promise<boolean>
+  private readonly deliver: ToastDeliverer
+  private readonly now: () => number
+  private readonly cooldownMs: number
+  private readonly globalMinIntervalMs: number
+  private readonly log: (message: string) => void
+
+  private me?: Pick<User, 'id' | 'username' | 'display_name'>
+  private readonly conversations = new Map<string, TrackedConversation>()
+  private readonly seenMessageIds = new Set<string>()
+  private readonly seenOrder: string[] = []
+  private readonly lastNotifiedByConv = new Map<string, number>()
+  private lastGlobalNotifiedAt = 0
+
+  constructor(options: BackgroundNotifierOptions) {
+    this.hasVisibleClient = options.hasVisibleClient
+    this.isEnabled = options.isEnabled
+    this.deliver = options.deliver ?? deliverWindowsToast
+    this.now = options.now ?? (() => Date.now())
+    this.cooldownMs = options.cooldownMs ?? 5_000
+    this.globalMinIntervalMs = options.globalMinIntervalMs ?? 1_000
+    this.log = options.log ?? (() => {})
+  }
+
+  updateBootstrap(me: Pick<User, 'id' | 'username' | 'display_name'>, conversations: ConversationSummary[]): void {
+    this.me = { id: me.id, username: me.username, display_name: me.display_name }
+    this.conversations.clear()
+    for (const conv of conversations) {
+      this.conversations.set(conv.id, { id: conv.id, type: conv.type, title: conv.title })
+    }
+  }
+
+  updateConversation(conv: Pick<ConversationSummary, 'id' | 'type' | 'title'>): void {
+    this.conversations.set(conv.id, { id: conv.id, type: conv.type, title: conv.title })
+  }
+
+  clearSession(): void {
+    this.me = undefined
+    this.conversations.clear()
+  }
+
+  async handleEvent(event: ChatEvent): Promise<boolean> {
+    if (event.event === 'signedOut') {
+      this.clearSession()
+      return false
+    }
+    if (event.event === 'conversation.updated') {
+      this.updateConversation(event.data.conversation)
+      return false
+    }
+    if (event.event === 'user.updated' && this.me && event.data.user.id === this.me.id) {
+      this.me = {
+        id: event.data.user.id,
+        username: event.data.user.username,
+        display_name: event.data.user.display_name,
+      }
+      return false
+    }
+    if (event.event !== 'message.new' && event.event !== 'message.update') {
+      return false
+    }
+
+    const message = event.data.message
+    if (!message || !this.me) return false
+    if (message.sender_id === this.me.id) return false
+    if (message.type === 'system' || message.status !== 'normal') return false
+    if (this.seenMessageIds.has(message.id)) return false
+
+    const conv = this.conversations.get(message.conversation_id)
+    if (!conv) return false
+
+    const isDm = conv.type === 'dm'
+    const isGroupMention = conv.type === 'group' && isMentioningUser(message.content, this.me)
+    if (!isDm && !isGroupMention) return false
+
+    // Remember this message ID even if suppressed by visibility/settings so we never replay it later.
+    this.rememberMessageId(message.id)
+
+    if (this.hasVisibleClient()) return false
+
+    let enabled = true
+    try {
+      enabled = await this.isEnabled()
+    } catch {
+      enabled = true
+    }
+    if (!enabled) return false
+
+    const ts = this.now()
+    const lastConvAt = this.lastNotifiedByConv.get(conv.id) ?? 0
+    if (ts - lastConvAt < this.cooldownMs) return false
+    if (ts - this.lastGlobalNotifiedAt < this.globalMinIntervalMs) return false
+
+    this.lastNotifiedByConv.set(conv.id, ts)
+    this.lastGlobalNotifiedAt = ts
+
+    const senderName = message.sender?.display_name || message.sender?.username || '新消息'
+    const preview = formatNotificationPreview(message)
+    const title = isDm ? `Puresoft · ${senderName}` : `Puresoft · ${conv.title}`
+    const body = isDm ? preview : `${senderName}: ${preview}`
+    const tag = conv.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'chat'
+
+    try {
+      await this.deliver({ title, body, tag, group: 'puresoft-chat' })
+      return true
+    } catch (error) {
+      this.log('warn: failed to deliver Windows toast: ' + String(error))
+      return false
+    }
+  }
+
+  private rememberMessageId(id: string): void {
+    if (this.seenMessageIds.has(id)) return
+    this.seenMessageIds.add(id)
+    this.seenOrder.push(id)
+    if (this.seenOrder.length > 256) {
+      const oldest = this.seenOrder.shift()
+      if (oldest) this.seenMessageIds.delete(oldest)
+    }
+  }
+}

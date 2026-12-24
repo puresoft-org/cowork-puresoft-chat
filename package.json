@@ -1,0 +1,22 @@
+{
+  "name": "@puresoft/chat-cowork",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Official Tuanjie Cowork MCP App extension for Puresoft Chat",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "build": "node --disable-warning=ExperimentalWarning --experimental-transform-types scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --experimental-transform-types --test test/*.test.ts",
+    "smoke": "node scripts/smoke-cowork.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.13.0",
+    "esbuild": "^0.25.2",
+    "node": "22.24.0",
+    "typescript": "~5.9.3"
+  }
+}
