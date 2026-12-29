@@ -1,7 +1,7 @@
 {
   "name": "puresoft-chat",
   "version": "1.0.0",
-  "description": "在 Tuanjie Cowork 右侧栏收发 Puresoft 消息、图片和表情包。",
+  "description": "在 Tuanjie Cowork 右侧栏收发 Puresoft 消息、图片、视频和表情包。",
   "mcpServers": {
     "puresoft-chat": {
       "command": "node",
@@ -21,15 +21,15 @@
         "title": "Puresoft 聊天",
         "server": "puresoft-chat",
         "resourceUri": "ui://puresoft-chat/main.html",
-        "description": "收发 Puresoft 消息、图片和表情包",
+        "description": "收发 Puresoft 消息、图片、视频和表情包",
         "translations": {
           "zh": {
             "title": "Puresoft 聊天",
-            "description": "收发 Puresoft 消息、图片和表情包"
+            "description": "收发 Puresoft 消息、图片、视频和表情包"
           },
           "en": {
             "title": "Puresoft Chat",
-            "description": "Send and receive Puresoft messages, images, and stickers"
+            "description": "Send and receive Puresoft messages, images, videos, and stickers"
           }
         },
         "preferredWidth": 440

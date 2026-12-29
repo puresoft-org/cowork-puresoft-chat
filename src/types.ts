@@ -33,6 +33,7 @@ export const CHAT_METHODS = [
   'chat.uploadImage',
   'chat.readClipboardImages',
   'chat.discardClipboardImages',
+  'chat.discardUpload',
   'chat.uploadAttachment',
   'chat.listStickers',
   'chat.saveSticker',

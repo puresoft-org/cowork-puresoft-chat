@@ -1,4 +1,4 @@
-// Puresoft Chat build 8491079c480d1811 1798096726529
+// Puresoft Chat build fd700dddb8e057e3 1798522521235
 
 // src/server-main.ts
 import { execFile as execFile4 } from "node:child_process";
@@ -32,9 +32,9 @@ var labels = /* @__PURE__ */ new Map([
   ["DataCloneError", "\u8BF7\u6C42\u5E8F\u5217\u5316\u5931\u8D25"],
   ["AbortError", "\u64CD\u4F5C\u5DF2\u53D6\u6D88"],
   ["STORAGE_ERROR", "\u5B58\u50A8\u670D\u52A1\u5F02\u5E38"],
-  ["MEDIA_INVALID", "\u56FE\u7247\u683C\u5F0F\u6216\u5927\u5C0F\u4E0D\u652F\u6301"],
-  ["MEDIA_ACCESS_DENIED", "\u65E0\u6743\u4F7F\u7528\u6B64\u56FE\u7247"],
-  ["PAYLOAD_TOO_LARGE", "\u56FE\u7247\u8FC7\u5927"],
+  ["MEDIA_INVALID", "\u5A92\u4F53\u683C\u5F0F\u6216\u5927\u5C0F\u4E0D\u652F\u6301"],
+  ["MEDIA_ACCESS_DENIED", "\u65E0\u6743\u4F7F\u7528\u6B64\u9644\u4EF6"],
+  ["PAYLOAD_TOO_LARGE", "\u9644\u4EF6\u8FC7\u5927"],
   ["SESSION_REVOKED", "\u8BF7\u91CD\u65B0\u767B\u5F55"],
   ["NOT_CONVERSATION_MEMBER", "\u5DF2\u4E0D\u5728\u6B64\u4F1A\u8BDD\u4E2D"],
   ["VALIDATION_ERROR", "\u670D\u52A1\u5668\u53C2\u6570\u6821\u9A8C\u5931\u8D25"],
@@ -53,10 +53,15 @@ var safeMessages = /* @__PURE__ */ new Set([
   "\u8BF7\u91CD\u65B0\u7C98\u8D34\u56FE\u7247",
   "\u56FE\u7247\u683C\u5F0F\u4E0D\u652F\u6301",
   "\u56FE\u7247\u7C7B\u578B\u4E0D\u5339\u914D",
+  "\u89C6\u9891\u7C7B\u578B\u4E0D\u5339\u914D",
+  "\u89C6\u9891\u8D85\u8FC7 200 MiB",
+  "\u65E0\u6548\u9644\u4EF6\u6D88\u606F",
+  "\u672A\u80FD\u8BFB\u53D6\u9644\u4EF6",
   "\u65E0\u6548\u56FE\u7247",
-  "\u8BF7\u91CD\u65B0\u53D1\u9001\u56FE\u7247",
+  "\u65E0\u6548\u89C6\u9891",
+  "\u8BF7\u91CD\u65B0\u53D1\u9001\u9644\u4EF6",
   "\u56FE\u7247\u8D85\u8FC7 15 MiB",
-  "\u672A\u6536\u5230\u56FE\u7247 ID",
+  "\u672A\u6536\u5230\u9644\u4EF6 ID",
   "\u672A\u8BC6\u522B\u7684\u9519\u8BEF",
   "\u8868\u60C5\u5305\u4E0D\u80FD\u8D85\u8FC7 5 MiB",
   "\u8868\u60C5\u5305\u4EC5\u652F\u6301 PNG\u3001GIF\u3001WebP \u548C JPEG"
@@ -87,7 +92,11 @@ function backfillMember(people, room, message) {
   const { sender, sender_id } = message;
   return sender && renameMember(people, room, sender.id ?? sender_id, sender.display_name, true);
 }
-function renameSender(message, user) {
+function updateMessageProfile(message, user) {
+  for (const mention of [...message.mentions ?? [], ...message.reply_to?.mentions ?? []]) {
+    if (mention.user_id === user.id) mention.display_name = user.display_name;
+  }
+  if (message.reply_to?.sender_id === user.id) message.reply_to.sender_name = user.display_name;
   if ((message.sender.id ?? message.sender_id) !== user.id) return false;
   message.sender.display_name = user.display_name;
   return true;
@@ -98,7 +107,7 @@ function updateUser(people, rooms, user) {
   if (friend) friend.display_name = user.display_name;
   for (const room of rooms) {
     renameMember(people, room, user.id, user.display_name);
-    if (room.last_message) renameSender(room.last_message, user);
+    if (room.last_message) updateMessageProfile(room.last_message, user);
   }
 }
 function updateFriend(people, rooms, friend) {
@@ -133,6 +142,7 @@ var fields = [
   "last_seq",
   "unread_count",
   "conversation_id",
+  "client_msg_id",
   "seq",
   "sender_id",
   "sender",
@@ -141,6 +151,7 @@ var fields = [
   "status",
   "content",
   "summary",
+  "mentions",
   "reply_to",
   "sender_name",
   "media",
@@ -152,12 +163,15 @@ var fields = [
   "height",
   "duration_ms"
 ];
+function validMentions(items) {
+  return items === void 0 || Array.isArray(items) && items.every((m) => typeof m?.user_id === "string" && typeof m.username === "string" && typeof m.display_name === "string");
+}
 function valid(m) {
-  return typeof m.id === "string" && Number.isSafeInteger(m.seq) && typeof m.content === "string" && (m.summary === void 0 || typeof m.summary === "string") && typeof m.sender.display_name === "string" && typeof m.updated_at === "string" && (!m.reply_to || typeof m.reply_to.content === "string") && Array.isArray(m.media) && m.media.every((item) => typeof item.id === "string");
+  return typeof m.id === "string" && Number.isSafeInteger(m.seq) && typeof m.content === "string" && (m.summary === void 0 || typeof m.summary === "string") && typeof m.sender.display_name === "string" && typeof m.updated_at === "string" && validMentions(m.mentions) && validMentions(m.reply_to?.mentions) && (!m.reply_to || typeof m.reply_to.content === "string") && Array.isArray(m.media) && m.media.every((item) => typeof item.id === "string");
 }
 function redact(m, id) {
-  if (m.id === id) return { ...m, status: "recalled", content: "", summary: void 0, media: [], reply_to: null };
-  return m.reply_to?.id === id ? { ...m, reply_to: { ...m.reply_to, status: "recalled", content: "" } } : m;
+  if (m.id === id) return { ...m, status: "recalled", content: "", mentions: void 0, summary: void 0, media: [], reply_to: null };
+  return m.reply_to?.id === id ? { ...m, reply_to: { ...m.reply_to, status: "recalled", content: "", mentions: void 0 } } : m;
 }
 function merge(current, incoming) {
   const bySeq = new Map(current.map((m) => [m.seq, m]));
@@ -261,7 +275,7 @@ var ChatCache = class {
   userUpdated(user) {
     updateUser(this, this.rooms, user);
     for (const rows of this.messages.values()) {
-      for (const message of rows) renameSender(message, user);
+      for (const message of rows) updateMessageProfile(message, user);
     }
     this.schedule();
   }
@@ -339,6 +353,7 @@ import { randomUUID } from "node:crypto";
 // vendor/chat-core/chat-protocol.ts
 var imageChunk = 60 * 1024;
 var imageDownloadChunk = 192 * 1024;
+var videoTypes = ["video/mp4", "video/quicktime", "video/webm"];
 var videoLimit = 200 * 1024 * 1024;
 var uploadLimit = 15 * 1024 * 1024;
 var stickerLimit = 5 * 1024 * 1024;
@@ -351,7 +366,9 @@ function checkSticker(mime, size) {
 }
 function imageFilename(value, mime) {
   const name = value.trim();
-  return name && Array.from(name).length <= 255 ? name : "clipboard." + mime.slice(6);
+  if (name && Array.from(name).length <= 255) return name;
+  if (videoTypes.includes(mime)) return mime === "video/quicktime" ? "video.mov" : "video." + mime.slice(6);
+  return "clipboard." + mime.slice(6);
 }
 function imageMime(bytes) {
   const header = String.fromCharCode(...bytes.subarray(0, 12));
@@ -360,6 +377,13 @@ function imageMime(bytes) {
   if (/^GIF8[79]a/.test(header)) return "image/gif";
   if (header.startsWith("RIFF") && header.slice(8) === "WEBP") return "image/webp";
   if (/^ftyp(heic|heix|mif1)/.test(header.slice(4))) return "image/heic";
+}
+function videoMime(bytes) {
+  const header = String.fromCharCode(...bytes.subarray(0, 12));
+  if (header.startsWith("E\xDF\xA3")) return "video/webm";
+  if (header.length < 12 || header.slice(4, 8) !== "ftyp") return;
+  if (header.slice(8) === "qt  ") return "video/quicktime";
+  if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V |MSNV|dash|3gp[4-9])$/.test(header.slice(8))) return "video/mp4";
 }
 
 // vendor/chat-core/chat-clipboard.ts
@@ -563,7 +587,10 @@ var ChatImages = class {
     this.client = client;
     this.signal = signal;
     this.readImages = readImages;
-    signal.addEventListener("abort", () => this.releaseVideo(), { once: true });
+    signal.addEventListener("abort", () => {
+      this.releaseVideo();
+      for (const id of this.uploads.keys()) this.discardUpload(id);
+    }, { once: true });
   }
   uploads = /* @__PURE__ */ new Map();
   clipboard = /* @__PURE__ */ new Map();
@@ -591,7 +618,7 @@ var ChatImages = class {
     for (const id of ids) this.clipboard.delete(id);
     return null;
   }
-  async sendImage(bytes, filename, mime, kind) {
+  async sendMedia(bytes, filename, mime, kind) {
     this.signal.throwIfAborted();
     if (kind === "sticker") checkSticker(mime, bytes.length);
     const media = await this.client.uploadMedia({
@@ -608,42 +635,52 @@ var ChatImages = class {
     this.signal.throwIfAborted();
     return (await this.client.saveSticker(id)).sticker;
   }
-  async uploadAttachment(input, kind = "image") {
-    if (!("clipboardId" in input)) return this.upload(input, kind);
+  async uploadAttachment(input, kind) {
+    if (!("clipboardId" in input)) {
+      return this.upload(input, kind ?? (videoTypes.includes(input.mimeType) ? "video" : "image"));
+    }
     const image = this.clipboard.get(input.clipboardId);
     if (!image) throw new Error("\u8BF7\u91CD\u65B0\u7C98\u8D34\u56FE\u7247");
     const { bytes, filename } = image;
     const mime_type = imageMime(bytes);
     if (!mime_type) throw new Error("\u56FE\u7247\u683C\u5F0F\u4E0D\u652F\u6301");
-    return this.sendImage(bytes, filename, mime_type, kind);
+    return this.sendMedia(bytes, filename, mime_type, kind ?? "image");
+  }
+  discardUpload(id) {
+    clearTimeout(this.uploads.get(id)?.expiry);
+    this.uploads.delete(id);
+    return null;
   }
   async upload({ uploadId, convId, offset, data, final, mimeType, filename }, kind) {
-    const now = Date.now();
-    for (const [id, upload2] of this.uploads) {
-      if (now - upload2.touched > 9e4) this.uploads.delete(id);
-    }
-    const allowed = kind === "sticker" ? stickerTypes : imageTypes;
+    const allowed = kind === "sticker" ? stickerTypes : kind === "video" ? videoTypes : imageTypes;
     if (!allowed.includes(mimeType) || !uploadId || uploadId.length > 64 || typeof filename !== "string" || !Number.isSafeInteger(offset) || offset < 0 || typeof final !== "boolean" || !data || data.length > imageChunk || data.length % 4 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(data)) {
-      throw new Error("\u65E0\u6548\u56FE\u7247");
+      throw new Error(kind === "video" ? "\u65E0\u6548\u89C6\u9891" : "\u65E0\u6548\u56FE\u7247");
     }
-    if (!offset && this.uploads.size < 2) {
-      this.uploads.set(uploadId, { kind, convId, mimeType, filename, chunks: [], size: 0, touched: now });
+    if (!offset && !this.uploads.has(uploadId) && this.uploads.size < 2) {
+      this.uploads.set(uploadId, { kind, convId, mimeType, filename, chunks: [], size: 0 });
     }
     const upload = this.uploads.get(uploadId);
-    if (!upload || upload.kind !== kind || upload.convId !== convId || upload.mimeType !== mimeType || upload.filename !== filename || offset !== upload.size) throw new Error("\u8BF7\u91CD\u65B0\u53D1\u9001\u56FE\u7247");
+    if (!upload || upload.kind !== kind || upload.convId !== convId || upload.mimeType !== mimeType || upload.filename !== filename || offset !== upload.size) throw new Error("\u8BF7\u91CD\u65B0\u53D1\u9001\u9644\u4EF6");
     const bytes = Buffer.from(data, "base64");
     upload.size += bytes.length;
-    if (upload.size > (kind === "sticker" ? stickerLimit : uploadLimit)) {
-      this.uploads.delete(uploadId);
+    if (upload.size > (kind === "sticker" ? stickerLimit : kind === "video" ? videoLimit : uploadLimit)) {
+      this.discardUpload(uploadId);
+      if (kind === "video") throw new Error("\u89C6\u9891\u8D85\u8FC7 200 MiB");
       throw new Error(kind === "sticker" ? "\u8868\u60C5\u5305\u4E0D\u80FD\u8D85\u8FC7 5 MiB" : "\u56FE\u7247\u8D85\u8FC7 15 MiB");
     }
     upload.chunks.push(bytes);
-    upload.touched = now;
-    if (!final) return null;
+    clearTimeout(upload.expiry);
+    if (!final) {
+      upload.expiry = setTimeout(() => this.discardUpload(uploadId), 9e4).unref();
+      return null;
+    }
     this.uploads.delete(uploadId);
-    const image = Buffer.concat(upload.chunks, upload.size);
-    if (imageMime(image) !== mimeType) throw new Error("\u56FE\u7247\u7C7B\u578B\u4E0D\u5339\u914D");
-    return this.sendImage(image, filename, mimeType, kind);
+    const media = Buffer.concat(upload.chunks, upload.size);
+    upload.chunks.length = 0;
+    if (kind === "video") {
+      if (videoMime(media) !== mimeType) throw new Error("\u89C6\u9891\u7C7B\u578B\u4E0D\u5339\u914D");
+    } else if (imageMime(media) !== mimeType) throw new Error("\u56FE\u7247\u7C7B\u578B\u4E0D\u5339\u914D");
+    return this.sendMedia(media, filename, mimeType, kind);
   }
   async download(id) {
     const bytes = Buffer.from(await this.client.downloadMedia(id, maxImage));
@@ -1577,6 +1614,7 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
   handle("chat.sendTyping", (c, { convId, isTyping }) => c.sendTyping(convId, isTyping));
   handle("chat.readClipboardImages", (_, { limit }, images) => images.readClipboard(limit));
   handle("chat.discardClipboardImages", (_, { ids }, images) => images.discard(ids));
+  handle("chat.discardUpload", (_, { uploadId }, images) => images.discardUpload(uploadId));
   handle("chat.uploadAttachment", (_, input, images) => images.uploadAttachment(input));
   handle("chat.listStickers", async (c) => panelData(await c.listStickers()));
   handle("chat.saveSticker", async (c, { mediaId, label }) => panelData(await c.saveSticker(mediaId, label)));
@@ -1586,7 +1624,7 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
   });
   handle("chat.uploadSticker", async (_, input, images) => panelData(await images.uploadSticker(input)));
   handle("chat.uploadImage", async (client, input, images) => {
-    const id = await images.uploadAttachment(input);
+    const id = await images.uploadAttachment(input, "image");
     return id ? panelData(await client.sendMessage(input.convId, {
       client_msg_id: input.uploadId,
       type: "image",
@@ -1687,6 +1725,174 @@ var ChatEventQueue = class {
 
 // src/notifications.ts
 import { execFile as execFile2 } from "node:child_process";
+
+// vendor/chat-core/chat-markdown-syntax.ts
+var ESCAPABLE = new Set("\\`*_{}[]()#+-.!|~");
+var FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/;
+function isFenceOpen(line) {
+  const match = FENCE_OPEN.exec(line);
+  if (!match) return null;
+  const marker = match[1];
+  const info = match[2].trim();
+  if (marker[0] === "`" && info.includes("`")) return null;
+  return { char: marker[0], len: marker.length, info };
+}
+function isFenceClose(line, char, len) {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return !!match && match[1][0] === char && match[1].length >= len;
+}
+function findCodeSpanEnd(text, start, ticks, limit = text.length) {
+  let i = start;
+  while (i < limit) {
+    if (text[i] === "`") {
+      let run = 0;
+      while (i + run < limit && text[i + run] === "`") run++;
+      if (run === ticks) return i;
+      i += run;
+      continue;
+    }
+    i++;
+  }
+  return -1;
+}
+function parseLinkAt(text, start) {
+  const limit = Math.min(text.length, start + 258);
+  let i = start + 1;
+  let bracketDepth = 1;
+  while (i < limit && bracketDepth > 0) {
+    const ch = text[i];
+    if (ch === "\n") return null;
+    if (ch === "\\" && i + 1 < limit) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let run = 0;
+      while (i + run < limit && text[i + run] === "`") run++;
+      const close = findCodeSpanEnd(text, i + run, run, limit);
+      if (close !== -1) {
+        i = close + run;
+        continue;
+      }
+      i += run;
+      continue;
+    }
+    if (ch === "[") bracketDepth++;
+    else if (ch === "]") bracketDepth--;
+    if (bracketDepth > 0) i++;
+  }
+  if (bracketDepth !== 0 || text[i] !== "]" || text[i + 1] !== "(") return null;
+  const label = text.slice(start + 1, i);
+  if (!label || label.length > 256 || label.includes("\n")) return null;
+  let j = i + 2;
+  let parenDepth = 1;
+  while (j < text.length && parenDepth > 0) {
+    const ch = text[j];
+    if (/\s/.test(ch)) return null;
+    if (ch === "(") parenDepth++;
+    else if (ch === ")") parenDepth--;
+    if (parenDepth > 0) j++;
+  }
+  if (parenDepth !== 0 || text[j] !== ")") return null;
+  const rawUrl = text.slice(i + 2, j);
+  if (!rawUrl) return null;
+  return { label, url: rawUrl, end: j + 1 };
+}
+
+// vendor/chat-core/chat-mentions.ts
+var identifier = /[a-zA-Z0-9_]/;
+function needsMentionSpace(text, start) {
+  return start > 0 && /[a-zA-Z0-9_@]/.test(text[start - 1]);
+}
+function scanMentions(text) {
+  const tokens = /* @__PURE__ */ new Map();
+  for (const start of mentionStarts(text)) {
+    let end = start + 1;
+    while (end < text.length && identifier.test(text[end])) end++;
+    if (end - start >= 4 && end - start <= 33) tokens.set(start, text.slice(start + 1, end).toLowerCase());
+  }
+  return tokens;
+}
+function* mentionStarts(text) {
+  if (!text.includes("@")) return;
+  let start = 0;
+  let offset = 0;
+  let fence = null;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\r$/, "");
+    if (fence) {
+      if (isFenceClose(line, fence.char, fence.len)) fence = null;
+    } else {
+      fence = isFenceOpen(line);
+      if (!fence && /[^ \t]/.test(line)) {
+        offset += raw.length + 1;
+        continue;
+      }
+      yield* scanParagraph(text.slice(start, offset), start);
+    }
+    offset += raw.length + 1;
+    start = offset;
+  }
+  if (start < text.length) yield* scanParagraph(text.slice(start), start);
+}
+function* scanParagraph(text, offset) {
+  if (!text.includes("@")) return;
+  const unclosed = /* @__PURE__ */ new Set();
+  for (let i = 0; i < text.length; ) {
+    const ch = text[i];
+    if (ch === "\\" && ESCAPABLE.has(text[i + 1])) {
+      i += 2;
+      continue;
+    }
+    if (ch === "`") {
+      let ticks = 1;
+      while (text[i + ticks] === "`") ticks++;
+      const end = unclosed.has(ticks) ? -1 : findCodeSpanEnd(text, i + ticks, ticks);
+      if (end < 0) unclosed.add(ticks);
+      i = (end < 0 ? i : end) + ticks;
+      continue;
+    }
+    if (ch === "[") {
+      const link = parseLinkAt(text, i);
+      if (link && /^https?:\/\//.test(link.url) && new TextEncoder().encode(link.label).length <= 256) {
+        i = link.end;
+        continue;
+      }
+    }
+    if (ch === "h" && (!i || /[ \t\r\n(<]/.test(text[i - 1])) && (text.startsWith("https://", i) || text.startsWith("http://", i))) {
+      while (i < text.length && !/[ \t\r\n<>"')]/.test(text[i])) i++;
+      continue;
+    }
+    if (ch === "@" && !needsMentionSpace(text, i)) yield offset + i;
+    i++;
+  }
+}
+function resolveMentionName(person, { members, me, friends }) {
+  const id = person.user_id;
+  const preferred = me?.id === id ? me.display_name : friends?.find((f) => f.user_id === id)?.remark;
+  return preferred?.trim() || members?.find((m) => m.user_id === id)?.display_name?.trim() || person.display_name?.trim() || person.username;
+}
+function mentionResolver(context, snapshots) {
+  return (username) => {
+    const lower = username.toLowerCase();
+    const person = snapshots?.find((m) => m.username.toLowerCase() === lower) ?? context.members?.find((m) => m.username.toLowerCase() === lower);
+    if (!person) return;
+    return { username: person.username, label: resolveMentionName(person, context), self: context.me?.id === person.user_id };
+  };
+}
+function formatMentionsPlainText(text, resolve3) {
+  let result = "";
+  let pos = 0;
+  for (const [start, username] of scanMentions(text)) {
+    const match = resolve3(username);
+    if (!match) continue;
+    result += text.slice(pos, start) + "@" + match.label;
+    pos = start + 1 + username.length;
+  }
+  return result + text.slice(pos);
+}
+
+// src/notifications.ts
 var COWORK_AUMID = "dev.codelycowork.desktop";
 var FALLBACK_PS_AUMID = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
 var PS_TOAST_SCRIPT = Buffer.from([
@@ -1739,22 +1945,21 @@ function deliverWindowsToast(payload) {
     child.stdin?.end(Buffer.from(JSON.stringify(payload), "utf8"));
   });
 }
-function escapeRegExp(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 function isMentioningUser(content, me) {
-  if (!content || !content.includes("@")) return false;
-  const tokens = [me.username?.trim(), me.display_name?.trim()].filter((t) => Boolean(t));
-  for (const token of tokens) {
-    const re = new RegExp(`(?:^|[\\s\\p{P}])@${escapeRegExp(token)}(?=$|[\\s\\p{P}])`, "iu");
-    if (re.test(content)) return true;
+  if ([...scanMentions(content).values()].includes(me.username.toLowerCase())) return true;
+  const name = me.display_name.trim().toLowerCase();
+  if (!name) return false;
+  for (const start of mentionStarts(content)) {
+    const end = start + 1 + name.length;
+    if (content.slice(start + 1, end).toLowerCase() === name && (end === content.length || /[\s\p{P}]/u.test(content[end]))) return true;
   }
   return false;
 }
-function formatNotificationPreview(message) {
+function formatNotificationPreview(message, context = {}) {
   if (message.type === "sticker") return "[\u8868\u60C5]";
   const prefix = message.type === "image" ? "[\u56FE\u7247] " : message.type === "video" ? "[\u89C6\u9891] " : "";
-  const raw = (prefix + (message.content || "")).replace(/\s+/g, " ").trim();
+  const text = formatMentionsPlainText(message.content, mentionResolver(context, message.mentions));
+  const raw = (prefix + text).replace(/\s+/g, " ").trim();
   if (!raw) return "\u53D1\u6765\u4E00\u6761\u65B0\u6D88\u606F";
   return raw.length > 120 ? raw.slice(0, 119) + "\u2026" : raw;
 }
@@ -1767,6 +1972,7 @@ var BackgroundToastNotifier = class {
   globalMinIntervalMs;
   log;
   me;
+  friends = [];
   conversations = /* @__PURE__ */ new Map();
   seenMessageIds = /* @__PURE__ */ new Set();
   seenOrder = [];
@@ -1782,19 +1988,27 @@ var BackgroundToastNotifier = class {
     this.log = options.log ?? (() => {
     });
   }
-  updateBootstrap(me, conversations) {
+  updateBootstrap(me, conversations, friends) {
+    if (me.id !== this.me?.id) this.clearSession();
     this.me = { id: me.id, username: me.username, display_name: me.display_name };
+    if (friends) this.updateFriends(friends);
     this.conversations.clear();
-    for (const conv of conversations) {
-      this.conversations.set(conv.id, { id: conv.id, type: conv.type, title: conv.title });
-    }
+    for (const conv of conversations) this.updateConversation(conv);
+  }
+  updateFriends(friends) {
+    this.friends = friends.map((friend) => ({ ...friend }));
   }
   updateConversation(conv) {
-    this.conversations.set(conv.id, { id: conv.id, type: conv.type, title: conv.title });
+    this.conversations.set(conv.id, { ...conv, members: conv.members.map((m) => ({ ...m })), last_message: null });
   }
   clearSession() {
     this.me = void 0;
+    this.friends = [];
     this.conversations.clear();
+    this.seenMessageIds.clear();
+    this.seenOrder.length = 0;
+    this.lastNotifiedByConv.clear();
+    this.lastGlobalNotifiedAt = 0;
   }
   async handleEvent(event) {
     if (event.event === "signedOut") {
@@ -1805,26 +2019,31 @@ var BackgroundToastNotifier = class {
       this.updateConversation(event.data.conversation);
       return false;
     }
-    if (event.event === "user.updated" && this.me && event.data.user.id === this.me.id) {
-      this.me = {
-        id: event.data.user.id,
-        username: event.data.user.username,
-        display_name: event.data.user.display_name
-      };
+    if (event.event === "user.updated") {
+      updateUser({ me: this.me, friends: this.friends }, [...this.conversations.values()], event.data.user);
+      return false;
+    }
+    if (event.event === "friend.updated" || event.event === "friend.accepted") {
+      updateFriend({ me: this.me, friends: this.friends }, [...this.conversations.values()], { ...event.data.friend });
+      return false;
+    }
+    if (event.event === "friend.removed") {
+      this.friends = this.friends.filter((friend) => friend.user_id !== event.data.user_id);
       return false;
     }
     if (event.event !== "message.new" && event.event !== "message.update") {
       return false;
     }
     const message = event.data.message;
-    if (!message || !this.me) return false;
-    if (message.sender_id === this.me.id) return false;
+    const me = this.me;
+    if (!message || !me) return false;
+    if (message.sender_id === me.id) return false;
     if (message.type === "system" || message.status !== "normal") return false;
     if (this.seenMessageIds.has(message.id)) return false;
     const conv = this.conversations.get(message.conversation_id);
     if (!conv) return false;
     const isDm = conv.type === "dm";
-    const isGroupMention = conv.type === "group" && isMentioningUser(message.content, this.me);
+    const isGroupMention = conv.type === "group" && (message.mentions ? message.mentions.some((mention) => mention.user_id === me.id) : isMentioningUser(message.content, me));
     if (!isDm && !isGroupMention) return false;
     this.rememberMessageId(message.id);
     if (this.hasVisibleClient()) return false;
@@ -1834,7 +2053,7 @@ var BackgroundToastNotifier = class {
     } catch {
       enabled = true;
     }
-    if (!enabled) return false;
+    if (!enabled || this.me?.id !== me.id) return false;
     const ts = this.now();
     const lastConvAt = this.lastNotifiedByConv.get(conv.id) ?? 0;
     if (ts - lastConvAt < this.cooldownMs) return false;
@@ -1842,7 +2061,7 @@ var BackgroundToastNotifier = class {
     this.lastNotifiedByConv.set(conv.id, ts);
     this.lastGlobalNotifiedAt = ts;
     const senderName = message.sender?.display_name || message.sender?.username || "\u65B0\u6D88\u606F";
-    const preview = formatNotificationPreview(message);
+    const preview = formatNotificationPreview(message, { me: this.me, members: conv.members, friends: this.friends });
     const title = isDm ? `Puresoft \xB7 ${senderName}` : `Puresoft \xB7 ${conv.title}`;
     const body = isDm ? preview : `${senderName}: ${preview}`;
     const tag = conv.id.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 16) || "chat";
@@ -1902,6 +2121,7 @@ var CHAT_METHODS = [
   "chat.uploadImage",
   "chat.readClipboardImages",
   "chat.discardClipboardImages",
+  "chat.discardUpload",
   "chat.uploadAttachment",
   "chat.listStickers",
   "chat.saveSticker",
@@ -2471,12 +2691,14 @@ var DirectChatBackend = class {
       if (boot?.status === "signedIn") {
         this.signedIn = true;
         this.wsState = boot.ws;
-        this.notifier.updateBootstrap(boot.me, boot.conversations);
+        this.notifier.updateBootstrap(boot.me, boot.conversations, boot.friends);
       } else if (boot?.status === "signedOut") {
         this.signedIn = false;
         this.wsState = "disconnected";
         this.notifier.clearSession();
       }
+    } else if (method === "chat.listContacts") {
+      this.notifier.updateFriends(result.friends);
     } else if (method === "chat.getCachedBootstrap") {
       const cached = result;
       if (cached?.status === "signedIn") {
@@ -3654,8 +3876,8 @@ function parseCliArgs(argv) {
   };
 }
 function resolveBuildIdentity() {
-  const injectedHash = "8491079c480d1811".trim() ? "8491079c480d1811".trim() : "dev";
-  const injectedTime = Number.isFinite(1798096726529) ? 1798096726529 : 0;
+  const injectedHash = "fd700dddb8e057e3".trim() ? "fd700dddb8e057e3".trim() : "dev";
+  const injectedTime = Number.isFinite(1798522521235) ? 1798522521235 : 0;
   const envVersion = process.env.PURESOFT_BROKER_BUILD_VERSION?.trim();
   const envHash = process.env.PURESOFT_BROKER_BUILD_HASH?.trim();
   const envTime = process.env.PURESOFT_BROKER_BUILD_TIME ? Number(process.env.PURESOFT_BROKER_BUILD_TIME) : NaN;

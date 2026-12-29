@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline'
 import type { PluginRequests } from 'orca'
 import type { OrcaWorkerApi } from 'orca/worker'
 import { startChatWorker } from '../vendor/chat-core/chat-worker.ts'
-import type { Bootstrap, CachedBootstrap, ChatEvent } from '../vendor/chat-core/chat-protocol.ts'
+import type { Bootstrap, CachedBootstrap, ChatEvent, Contacts } from '../vendor/chat-core/chat-protocol.ts'
 import type { ConversationSummary } from '../vendor/chat-core/sdk/types.ts'
 import type { PuresoftUserClient, UserClientOptions } from '../vendor/chat-core/sdk/user.ts'
 import { ChatEventQueue } from './event-queue.ts'
@@ -331,12 +331,14 @@ export class DirectChatBackend implements ChatBackend {
       if (boot?.status === 'signedIn') {
         this.signedIn = true
         this.wsState = boot.ws
-        this.notifier.updateBootstrap(boot.me, boot.conversations)
+        this.notifier.updateBootstrap(boot.me, boot.conversations, boot.friends)
       } else if (boot?.status === 'signedOut') {
         this.signedIn = false
         this.wsState = 'disconnected'
         this.notifier.clearSession()
       }
+    } else if (method === 'chat.listContacts') {
+      this.notifier.updateFriends((result as Contacts).friends)
     } else if (method === 'chat.getCachedBootstrap') {
       const cached = result as CachedBootstrap | null
       if (cached?.status === 'signedIn') {

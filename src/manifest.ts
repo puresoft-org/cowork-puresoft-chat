@@ -35,7 +35,7 @@ export function createExtensionManifest(): ExtensionManifest {
   return {
     name: EXTENSION_NAME,
     version: EXTENSION_VERSION,
-    description: '在 Tuanjie Cowork 右侧栏收发 Puresoft 消息、图片和表情包。',
+    description: '在 Tuanjie Cowork 右侧栏收发 Puresoft 消息、图片、视频和表情包。',
     mcpServers: {
       [SERVER_NAME]: {
         command: 'node',
@@ -55,10 +55,10 @@ export function createExtensionManifest(): ExtensionManifest {
           title: 'Puresoft 聊天',
           server: SERVER_NAME,
           resourceUri: UI_RESOURCE_URI,
-          description: '收发 Puresoft 消息、图片和表情包',
+          description: '收发 Puresoft 消息、图片、视频和表情包',
           translations: {
-            zh: { title: 'Puresoft 聊天', description: '收发 Puresoft 消息、图片和表情包' },
-            en: { title: 'Puresoft Chat', description: 'Send and receive Puresoft messages, images, and stickers' },
+            zh: { title: 'Puresoft 聊天', description: '收发 Puresoft 消息、图片、视频和表情包' },
+            en: { title: 'Puresoft Chat', description: 'Send and receive Puresoft messages, images, videos, and stickers' },
           },
           preferredWidth: 440,
         },
