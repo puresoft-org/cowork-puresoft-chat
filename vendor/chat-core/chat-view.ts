@@ -80,16 +80,6 @@ export function avatar(name: string, bot = false, online?: boolean) {
   return node
 }
 
-// Keep the member action separate from the turn disclosure button.
-export function mentionButton(name: string, username: string, bot: boolean, choose: () => void) {
-  const button = action('', choose, 'mentionMember')
-  button.title = '提及 @' + username
-  button.setAttribute('aria-label', button.title)
-  button.onmousedown = event => event.preventDefault()
-  button.append(avatar(name, bot))
-  return button
-}
-
 const sheet = get<HTMLDialogElement>('#sheet')
 get('#sheet header button').onclick = () => sheet.close()
 export function showSheet(title: string, ...nodes: HTMLElement[]) {

@@ -9,7 +9,7 @@ import {
   insertMention, needsMentionSpace, prepareComposerMessage, quoteText, reconcileComposerInput,
   replaceComposerRange, resolveMentionName, type MentionContext,
 } from './chat-mentions.ts'
-import { action, avatar, element, get, toast } from './chat-view.ts'
+import { action, element, get, toast } from './chat-view.ts'
 
 const { plugin } = window.orca
 const input = get<HTMLTextAreaElement>('#input')
@@ -177,7 +177,7 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
     for (const member of matches) {
       const label = resolveMentionName(member, people)
       const row = action('', () => choose(member, start), 'candidate')
-      row.append(avatar(label, member.type === 'bot'), element('span', 'grow', label))
+      row.append(element('span', 'grow', label))
       if (member.type === 'bot') row.append(element('b', 'tag', 'Bot'))
       row.append(element('small', '', '@' + member.username))
       row.title = label + ' @' + member.username

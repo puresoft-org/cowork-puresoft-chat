@@ -9,6 +9,7 @@ import type { ConversationMember, ConversationSummary, Friend, Message, UserMess
 let focused: PanelElement | undefined
 class PanelElement extends EventTarget {
   tag = ''
+  get tagName() { return this.tag.toUpperCase() }
   selectionStart = 0
   selectionEnd = 0
   maxLength = 32768
@@ -334,7 +335,7 @@ test('group picker enforces boundaries, selection and composition, lists bots fi
   input.dispatchEvent(new Event('compositionend'))
   assert.deepEqual(candidates().map(c => c.title), ['大力 4 号 @dali_4', '大力 4 号 @other_4'])
   assert.equal(candidates()[0].querySelector('.tag').textContent, 'Bot')
-  assert.ok(candidates().every(c => c.querySelector('.avatar')))
+  assert.equal(get('#mentions').querySelectorAll('.avatar').length, 0)
   input.setSelectionRange(2, 4)
   input.onclick!()
   assert.equal(candidates().length, 0)
@@ -389,7 +390,45 @@ test('Backspace, Delete and native IME diffs remove only the targeted span and p
   assert.equal(posts[0].payload.content, '请@大力 45 号 ')
 })
 
-test('avatar insertion uses a friend remark, survives sticker and room changes, and sends the bound handle after rename', async () => {
+test('avatar-free headers mention only current group peers and keep folding independent', async () => {
+  const conv = group()
+  const peer = conv.members[1]
+  const message = {
+    ...groupMessage('hi'), sender_id: peer.user_id, sender: { ...peer, id: peer.user_id },
+  }
+  const mine = reply({ convId: conv.id, payload: { type: 'text', content: 'hello' } } as Post, 2)
+  await room.open(conv, 'me', false, { messages: [message, mine], has_more: false })
+  assert.equal(flow.querySelectorAll('.avatar').length, 0)
+  assert.equal(flow.querySelector('.mine').querySelectorAll('.sender').length, 0)
+  const sender = () => flow.querySelector('.sender')
+  assert.equal(sender().tag, 'button')
+  assert.equal(sender().textContent, peer.display_name)
+  sender().onclick!()
+  assert.equal(input.value, '@大力 4 号 ')
+  assert.equal(focused, input)
+  const items = flow.querySelector('.turnItems')
+  assert.equal(items.hidden, false)
+  const toggle = flow.querySelector('.foldTurn')
+  toggle.onclick!()
+  assert.equal(items.hidden, true)
+  enter()
+  assert.equal(posts[0].payload.content, '@other_4 ')
+  room.refresh({ ...conv, members: conv.members.filter(m => m !== peer) })
+  assert.equal(sender().tag, 'span')
+  assert.equal(sender().textContent, peer.display_name)
+  assert.equal(sender().onclick, undefined)
+  room.refresh(conv)
+  assert.equal(sender().tag, 'button')
+  assert.equal(items.hidden, true)
+  toggle.onclick!()
+  assert.equal(items.hidden, false)
+  await room.open({ ...conv, type: 'dm' }, 'me', false, { messages: [message], has_more: false })
+  assert.equal(sender().tag, 'span')
+  assert.equal(sender().onclick, undefined)
+  assert.equal(flow.querySelectorAll('.avatar').length, 0)
+})
+
+test('sender name insertion uses a friend remark, survives sticker and room changes, and sends the bound handle after rename', async () => {
   const conv = group()
   const bot = conv.members[3]
   people.friends.push({ ...bot, remark: ' 助手 ', bio: '', created_at: '' })
@@ -399,7 +438,7 @@ test('avatar insertion uses a friend remark, survives sticker and room changes, 
     assert.equal(candidates()[0].title, '助手 @dali_4')
   }
   type('abc')
-  flow.querySelector('.mentionMember').onclick!()
+  flow.querySelector('.sender').onclick!()
   assert.equal(input.value, 'abc @助手 ')
   get('#expressions').hidden = false
   get('#stickerTab').onclick!()

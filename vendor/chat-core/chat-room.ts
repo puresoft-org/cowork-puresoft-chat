@@ -1,5 +1,5 @@
 import type { ConversationSummary, Message, MessagePage, ReplyPreview, UserEvents } from './sdk/types.ts'
-import { action, confirmAction, copyText, element, get, icon, markdown, mentionButton } from './chat-view.ts'
+import { action, confirmAction, copyText, element, get, icon, markdown } from './chat-view.ts'
 import { attachment, forgetImages, localPreview } from './chat-media.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 import { bindDisclosure, groupTurns, isNotice, receipt } from './chat-turns.ts'
@@ -116,36 +116,48 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
   }
 
+  // Keep the name and disclosure as siblings so mentioning never folds the turn.
+  function refreshSender(meta: HTMLElement, message: Message) {
+    if (message.sender_id === me) return
+    const name = message.sender.display_name || message.sender.username
+    const member = room?.type === 'group' && room.members.find(m => m.user_id === message.sender_id)
+    const current = meta.querySelector('.sender')
+    if (current?.tagName === (member ? 'BUTTON' : 'SPAN')) {
+      if (current.textContent !== name) current.textContent = name
+      return
+    }
+    current?.remove()
+    const sender = member ? action(name, () => composer.mention(message.sender_id), 'sender') : element('span', 'sender', name)
+    if (member) {
+      sender.title = '提及 @' + member.username
+      sender.onmousedown = event => event.preventDefault()
+    }
+    meta.insertBefore(sender, meta.children.item(0))
+  }
+
   function createTurn(message: Message) {
     const mine = message.sender_id === me
     const node = element('section', mine ? 'turn mine' : 'turn')
     node.dataset.seq = String(message.seq)
-    const meta = element('button', 'meta')
-    meta.type = 'button'
+    const meta = element('div', 'meta')
+    const toggle = element('button', 'foldTurn')
+    toggle.type = 'button'
     const indicator = mine ? element('span', 'receipt') : undefined
-    if (indicator) meta.append(indicator)
+    if (indicator) toggle.append(indicator)
     else {
-      meta.append(element('span', 'sender', message.sender.display_name || message.sender.username))
+      refreshSender(meta, message)
       if (message.sender.type === 'bot') meta.append(element('b', 'tag', 'BOT'))
     }
     const hint = element('span', 'foldHint')
     const timestamp = element('time', '', time(message.created_at, true))
     timestamp.dateTime = message.created_at
-    meta.append(timestamp, icon('chevron'), hint)
+    toggle.append(timestamp, icon('chevron'), hint)
+    meta.append(toggle)
     const items = element('div', 'turnItems')
     items.id = 'messages-' + message.seq
-    meta.setAttribute('aria-controls', items.id)
-    const member = !mine && room?.type === 'group'
-      ? mentionButton(message.sender.display_name, message.sender.username, message.sender.type === 'bot',
-        () => composer.mention(message.sender_id))
-      : undefined
-    if (member) {
-      member.hidden = !room?.members.some(m => m.user_id === message.sender_id)
-      const header = element('div', 'turnHeader')
-      header.append(member, meta)
-      node.append(header, items)
-    } else node.append(meta, items)
-    return { node, meta, member, indicator, hint, items, lastSeq: message.seq }
+    toggle.setAttribute('aria-controls', items.id)
+    node.append(meta, items)
+    return { node, meta, toggle, indicator, hint, items, lastSeq: message.seq }
   }
 
   // Rows already in the right group never change relative order. Leave those
@@ -229,7 +241,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
         if (group.some(row => row.confirmed)) {
           for (const row of group) { folded.delete(row.message.id); row.confirmed = false }
         }
-        bindDisclosure(turn.meta, turn.items, turn.hint, group.map(row => row.message.id), folded)
+        bindDisclosure(turn.toggle, turn.items, turn.hint, group.map(row => row.message.id), folded)
       }
       for (const row of group) if (row !== head) row.turn = undefined
       reconcile(head.turn.items, group.map(row => row.node))
@@ -271,7 +283,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   function refreshMentions() {
     composer.refreshMentions()
     for (const { node, message, turn } of rows.values()) {
-      if (turn?.member) turn.member.hidden = !room?.members.some(m => m.user_id === message.sender_id)
+      if (turn) refreshSender(turn.meta, message)
       const quote = message.reply_to && node.querySelector('.blockquote')
       if (quote && message.reply_to) quote.textContent = quoteLabel(message.reply_to)
       if (message.content.includes('@') || message.summary?.includes('@')) {
@@ -504,12 +516,9 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       outbox.userUpdated(user)
       composer.userUpdated(user)
       // Keep disclosure state, loaded media and scroll position intact.
-      for (const { message, node, turn } of rows.values()) {
+      for (const { message, node } of rows.values()) {
         if (!updateMessageProfile(message, user) || user.id === me) continue
         const name = message.sender.display_name || message.sender.username
-        const sender = turn?.meta.querySelector('.sender')
-        if (sender) sender.textContent = name
-        if (turn?.member?.firstElementChild) turn.member.firstElementChild.textContent = Array.from(name)[0]?.toUpperCase() || '·'
         if (message.status === 'recalled') node.textContent = name + '撤回了一条消息'
       }
       refreshMentions()

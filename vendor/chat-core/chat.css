@@ -254,12 +254,8 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
 #flow:empty::before { content: '还没有消息'; text-align: center; color: var(--muted); font-size: 12px }
 .turn, .turnItems, .messageContent { display: flex; flex-direction: column; min-width: 0 }
 .turn.mine { width: 100%; max-width: 88%; align-self: flex-end; align-items: flex-end; text-align: right }
-.turnHeader { display: flex; align-items: center; gap: 5px }
-.turnHeader .meta { min-width: 0; flex: 1 }
-.mentionMember { flex: none; min-height: 0; border-radius: 50% }
-.mentionMember .avatar { width: 19px; height: 19px; font-size: 11px }
-.mentionMember:hover .avatar { background: var(--primary); color: var(--on-primary) }
 .meta {
+  display: flex; align-items: center;
   width: 100%; min-height: 18px; justify-content: flex-start; gap: 5px; line-height: 1.4; font-size: 11px;
   color: color-mix(in srgb, var(--muted) 84%, var(--canvas)); font-variant-numeric: tabular-nums;
 }
@@ -276,15 +272,19 @@ h3, .hint { color: var(--muted); font-size: 12px; margin: 10px }
 .delivery button { min-height: 20px; padding-inline: 4px; color: inherit }
 .delivery button:hover { color: var(--on-accent) }
 .mine .meta { justify-content: flex-end; gap: 3px }
+.foldTurn { flex: 1 0 auto; justify-content: inherit; gap: inherit; min-height: 18px; color: inherit }
 .meta time { color: inherit }
-.meta .sender { font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--ink) 62%, var(--muted)) }
+.meta .sender {
+  flex-shrink: 1; min-height: 0; font-size: 12px; font-weight: 500; color: color-mix(in srgb, var(--ink) 62%, var(--muted));
+}
+.meta button.sender:hover { color: var(--link); background: transparent; text-decoration: underline }
 .meta .tag {
   border-radius: 4px; font: 10px/1.2 var(--mono); color: var(--muted);
   background: var(--subtle); border: 1px solid var(--line);
 }
-.meta:hover { color: var(--ink); background: transparent }
+.foldTurn:hover { color: var(--ink); background: transparent }
 .meta .icon { width: 11px; height: 11px; stroke-width: 2 }
-.meta[aria-expanded=true] .icon { transform: rotate(90deg) }
+.foldTurn[aria-expanded=true] .icon { transform: rotate(90deg) }
 .foldHint { margin-left: 3px; opacity: .85; white-space: nowrap }
 .foldHint:empty { display: none }
 .turnItems { width: 100%; gap: 4px; padding-top: 2px }
