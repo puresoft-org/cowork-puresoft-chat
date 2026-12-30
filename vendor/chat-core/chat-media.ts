@@ -1,5 +1,6 @@
 import type { MediaObject } from './sdk/types.ts'
 import { bindLightbox } from './chat-lightbox.ts'
+import { base64Bytes, copyImage, imageDataPrefix, saveImage } from './chat-image-actions.ts'
 import { attachmentName } from './chat-media-mode.ts'
 import { videoLimit, videoTypes } from './chat-protocol.ts'
 import { mediaRequest } from './chat-upload.ts'
@@ -10,15 +11,38 @@ const { plugin } = window.orca
 const preview = get<HTMLDialogElement>('#preview')
 const full = get<HTMLImageElement>('#preview img')
 
-function showPreview(src: string, save: () => Promise<void>) {
-  const saveButton = action('存为表情包', save, '', 'saveSticker')
-  get('#preview .lightbox-tools').prepend(saveButton)
-  full.src = src
+function showPreview(image: HTMLImageElement, name: string, saveSticker: () => Promise<void>) {
+  const copy = action('复制图片', async () => {
+    copy.textContent = '复制中…'
+    let result = '已复制'
+    try {
+      await copyImage(image)
+    } catch (error) {
+      result = error instanceof DOMException && error.name === 'NotAllowedError'
+        ? '无法复制图片，请检查剪贴板权限或选择「保存图片」'
+        : '当前图片无法复制，请尝试「保存图片」'
+    }
+    copy.textContent = '复制图片'
+    if (preview.open && copy.isConnected) toast(result)
+  }, 'imageAction')
+  copy.title = '复制图片（⌘C / Ctrl+C）'
+  copy.setAttribute('aria-keyshortcuts', 'Meta+C Control+C')
+  const download = action('保存图片', () => {
+    try { saveImage(image.src, name) }
+    catch { toast('无法保存图片，请检查下载权限') }
+  }, 'imageAction')
+  const sticker = action('存为表情包', saveSticker, '', 'saveSticker')
+  get('#preview .lightbox-tools').prepend(copy, download, sticker)
+  full.src = image.src
   preview.showModal()
-  const unbind = bindLightbox(preview)
+  const unbind = bindLightbox(preview, () => copy.click())
   preview.addEventListener('close', () => {
     unbind()
-    saveButton.remove()
+    copy.remove()
+    download.remove()
+    sticker.remove()
+    const notice = preview.querySelector<HTMLElement>('#notice')
+    if (notice) notice.hidden = true
     full.removeAttribute('src')
   }, { once: true })
 }
@@ -33,7 +57,7 @@ async function loadImage(mediaId: string, button: HTMLButtonElement) {
     uri += data
     if (uri.length >= total) break
   }
-  if (!/^data:image\/(png|gif|jpeg|webp|heic);base64,/.test(uri)) throw new Error()
+  if (!imageDataPrefix.test(uri)) throw new Error()
   const image = element('img')
   image.alt = button.classList.contains('photo') ? '聊天图片' : ''
   image.src = uri
@@ -145,9 +169,7 @@ async function playVideo(media: MediaObject) {
       const { data, total } = await mediaRequest(() =>
         plugin.request('chat.getVideoData', { mediaId: media.id, offset }, { timeoutMs: 120000 }), signal)
       if (!data || total > videoLimit) throw new Error()
-      const decoded = atob(data)
-      const bytes = new Uint8Array(decoded.length)
-      for (let i = 0; i < decoded.length; i++) bytes[i] = decoded.charCodeAt(i)
+      const bytes = base64Bytes(data)
       chunks.push(new Blob([bytes]))
       offset += bytes.length
       if (offset >= total) break
@@ -169,7 +191,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
       if (video) return playVideo(media)
       const image = await loadImage(media.id, button)
       if (image && !button.closest('[hidden]') && !document.querySelector('dialog[open]')) {
-        showPreview(image.src, save)
+        showPreview(image, name, save)
       }
     }, 'fileTile')
     button.title = (video ? '播放视频 · ' : '查看大图 · ') + name
@@ -187,7 +209,7 @@ export function attachment(media: MediaObject, inline: boolean, save: () => Prom
   button.dataset.id = media.id
   button.title = '查看大图 · ' + name
   button.disabled = true
-  button.onclick = () => showPreview(button.querySelector('img')!.src, save)
+  button.onclick = () => showPreview(button.querySelector('img')!, name, save)
   if (media.width && media.height) button.style.aspectRatio = String(Math.max(.75, Math.min(media.width / media.height, 3)))
   observer.observe(button)
   return button

@@ -25,7 +25,13 @@ export function transform(view: View, target: number, image: { width: number; he
   }
 }
 
-export function bindLightbox(dialog: HTMLDialogElement) {
+export function isImageCopyShortcut(event: Pick<KeyboardEvent,
+  'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'isComposing' | 'defaultPrevented'>, selection: string) {
+  return !selection && !event.isComposing && !event.defaultPrevented && !event.altKey && !event.shiftKey &&
+    event.ctrlKey !== event.metaKey && event.key.toLowerCase() === 'c'
+}
+
+export function bindLightbox(dialog: HTMLDialogElement, copy: () => void) {
   const frame = dialog.querySelector<HTMLElement>('.lightbox-frame')!
   const image = frame.querySelector('img')!
   const button = (name: string) => dialog.querySelector<HTMLButtonElement>('[data-zoom="' + name + '"]')!
@@ -59,7 +65,15 @@ export function bindLightbox(dialog: HTMLDialogElement) {
     close: () => dialog.close(),
   }
   for (const [name, action] of Object.entries(actions)) button(name).addEventListener('click', action, { signal })
-  dialog.addEventListener('keydown', e => {
+  // A temporarily disabled toolbar button can leave focus on the document body.
+  document.addEventListener('keydown', e => {
+    if (!dialog.open) return
+    if (isImageCopyShortcut(e, document.getSelection()?.toString() ?? '')) {
+      e.preventDefault()
+      e.stopPropagation()
+      if (!e.repeat) copy()
+      return
+    }
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
     switch (e.key) {
       case '+': case '=': actions.in(); break

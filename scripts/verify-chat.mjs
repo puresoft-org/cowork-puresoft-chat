@@ -5,7 +5,7 @@ import { chromium } from 'playwright-core'
 // Mount the shipped app in a sandboxed iframe and exercise the real Cowork
 // postMessage adapter. Control HTTP and push ordering without a live account.
 const html = await readFile(new URL('../bundle/app.html', import.meta.url), 'utf8')
-const browser = await chromium.launch({ channel: 'chrome', headless: true })
+const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-in-memory-clipboard'] })
 const me = { id: 'me', username: 'myself', display_name: '本人', type: 'human' }
 const bot = { user_id: 'bot', username: 'dali_4', display_name: '大力 4 号', type: 'bot' }
 const peer = { user_id: 'peer', username: 'member2', display_name: '大力 4 号', type: 'human' }
@@ -25,6 +25,7 @@ const events = []
 const uploads = []
 const errors = []
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
+const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 function tool(name, args) {
   switch (name) {
     case 'getCachedBootstrap': return null
@@ -40,7 +41,10 @@ function tool(name, args) {
     case 'setVisibility':
     case 'sendTyping': return true
     case 'listStickers': return [{ id: 'sticker', media_id: 'sticker-media', label: '贴纸' }]
-    case 'getImageData': return { data: png, total: png.length }
+    case 'getImageData': {
+      const data = args.mediaId === 'motion' ? gif : png
+      return { data, total: data.length }
+    }
     case 'uploadAttachment': return new Promise(resolve => uploads.push({ ...args, resolve }))
     case 'sendMessage': return new Promise((resolve, reject) => posts.push({ ...args, resolve, reject }))
     default: errors.push('Unexpected RPC ' + name)
@@ -52,6 +56,7 @@ try {
   page.setDefaultTimeout(5000)
   await page.route('http://localhost/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>' }))
   await page.goto('http://localhost/')
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost' })
   page.on('pageerror', error => errors.push(String(error)))
   await page.exposeFunction('request', async (name, args) => {
     try { return { ok: true, data: await tool(name.replace(/^puresoft_chat_/, ''), args) } }
@@ -59,7 +64,8 @@ try {
   })
   await page.evaluate(source => {
     const frame = document.createElement('iframe')
-    frame.setAttribute('sandbox', 'allow-scripts')
+    frame.setAttribute('sandbox', 'allow-scripts allow-downloads')
+    frame.allow = 'clipboard-write *'
     frame.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;border:0'
     window.addEventListener('message', async ({ data, source }) => {
       if (source !== frame.contentWindow || !data?.id) return
@@ -212,8 +218,84 @@ try {
   await outgoing.locator('video').waitFor({ state: 'detached' })
   assert.equal(await input.inputValue(), '视频之后的草稿')
   assert.ok(await app.locator('#mediaMode').evaluate(el => document.activeElement === el))
+
+  // Read back the result in Chrome's parent page. The opaque app frame only gets write access.
+  const message = {
+    ...first, id: 'incoming', seq: 5, content: '', type: 'image', sender_id: peer.user_id,
+    sender: { ...peer, id: peer.user_id }, media: [
+      { id: 'still', kind: 'image', filename: 'still.png', mime_type: 'image/png' },
+      { id: 'motion', kind: 'image', filename: 'motion.gif', mime_type: 'image/gif' },
+    ],
+  }
+  await push({ event: 'message.new', data: { conversation_id: group.id, message } })
+  const gallery = flow.locator('article[data-seq="5"] .gallery')
+  const preview = app.locator('#preview[open]')
+  const copy = preview.getByRole('button', { name: '复制图片', exact: true })
+  const copied = preview.getByText('已复制', { exact: true })
+  async function checkCopy(trigger, size) {
+    await trigger()
+    await copied.waitFor()
+    assert.deepEqual(await page.evaluate(async () => {
+      const [item] = await navigator.clipboard.read()
+      const bitmap = await createImageBitmap(await item.getType('image/png'))
+      const result = [item.types, bitmap.width, bitmap.height]
+      bitmap.close()
+      return result
+    }), [['image/png'], size, size])
+    await page.keyboard.press('Escape')
+    await preview.waitFor({ state: 'hidden' })
+  }
+  await gallery.locator('.fileTile').first().click()
+  await preview.getByRole('button', { name: '存为表情包' }).waitFor()
+  await preview.getByRole('button', { name: '放大' }).click()
+  await checkCopy(() => copy.click(), 10)
+  await app.locator('#mediaMode').click()
+  await gallery.locator('.photo').last().click()
+  await copy.waitFor()
+  const download = page.waitForEvent('download')
+  await preview.getByRole('button', { name: '保存图片' }).click()
+  const saved = await download
+  assert.equal(saved.suggestedFilename(), 'motion.gif')
+  assert.deepEqual(await readFile(await saved.path()), Buffer.from(gif.split(',')[1], 'base64'))
+  await checkCopy(() => page.keyboard.press('Control+c'), 1)
+  await gallery.locator('.photo').first().click()
+  await copy.waitFor()
+  await page.setViewportSize({ width: 280, height: 640 })
+  assert.ok(await preview.evaluate(el => {
+    const tools = el.querySelector('.lightbox-tools').getBoundingClientRect()
+    return tools.left >= 0 && tools.right <= innerWidth && tools.bottom <= el.querySelector('.lightbox-frame').getBoundingClientRect().top
+  }))
+  assert.ok(await preview.evaluate(el => {
+    const text = document.createElement('span')
+    text.style.userSelect = 'text'
+    text.textContent = '选中文字'
+    el.append(text)
+    document.getSelection().selectAllChildren(text)
+    const allowed = document.getSelection().toString() === text.textContent &&
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }))
+    text.remove()
+    return allowed
+  }))
+  await checkCopy(() => page.keyboard.press('Meta+c'), 10)
+  assert.ok(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown',
+    { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))))
+  await gallery.locator('.photo').last().click()
+  await copy.evaluate(() => {
+    navigator.clipboard.write = () => new Promise((_, reject) => {
+      window.denyWrite = () => reject(new DOMException('denied', 'NotAllowedError'))
+    })
+  })
+  await copy.click()
+  const copying = preview.getByRole('button', { name: '复制中…' })
+  assert.ok(await copying.isDisabled())
+  await copying.evaluate(() => window.denyWrite())
+  await preview.getByText(/无法复制图片/).waitFor()
+  assert.ok(await copy.isEnabled())
+  await preview.getByRole('button', { name: '关闭预览' }).click()
+  assert.equal(await app.locator('.roomHead .avatar, #flow .avatar').count(), 0)
   assert.deepEqual(errors, [])
   console.log('PASS: bundled Cowork iframe, avatar-free headers, sender mentions, folding, nickname previews, IME, ACK ordering, retries, room drafts, stickers, multi-image and video sends')
+  console.log('PASS: attachment and inline lightbox, PNG clipboard, GIF conversion and original download, Ctrl+C / Cmd+C, text selection, denied clipboard and narrow layout')
 } finally {
   await browser.close()
 }
