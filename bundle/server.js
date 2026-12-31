@@ -1,4 +1,4 @@
-// Puresoft Chat build 3d7bb23a825d5542 1798687054754
+// Puresoft Chat build 4b9e020ef7cc1e79 1798697660448
 
 // src/server-main.ts
 import { execFile as execFile4 } from "node:child_process";
@@ -3973,8 +3973,8 @@ function parseCliArgs(argv) {
   };
 }
 function resolveBuildIdentity() {
-  const injectedHash = "3d7bb23a825d5542".trim() ? "3d7bb23a825d5542".trim() : "dev";
-  const injectedTime = Number.isFinite(1798687054754) ? 1798687054754 : 0;
+  const injectedHash = "4b9e020ef7cc1e79".trim() ? "4b9e020ef7cc1e79".trim() : "dev";
+  const injectedTime = Number.isFinite(1798697660448) ? 1798697660448 : 0;
   const envVersion = process.env.PURESOFT_BROKER_BUILD_VERSION?.trim();
   const envHash = process.env.PURESOFT_BROKER_BUILD_HASH?.trim();
   const envTime = process.env.PURESOFT_BROKER_BUILD_TIME ? Number(process.env.PURESOFT_BROKER_BUILD_TIME) : NaN;

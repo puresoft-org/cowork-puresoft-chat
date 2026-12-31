@@ -34,6 +34,7 @@ const errors = []
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
 const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
 const calls = []
+const addedStickers = []
 const delayed = new Set()
 const originals = []
 const videoReads = []
@@ -60,6 +61,7 @@ function tool(name, args) {
     case 'setVisibility':
     case 'sendTyping': return true
     case 'listStickers': return [{ id: 'sticker', media_id: 'sticker-media', label: '贴纸', media: both('sticker-media', 'sticker') }]
+    case 'saveSticker': addedStickers.push(args.mediaId); return { already_exists: false }
     case 'getImageData': {
       calls.push(args)
       const data = args.variant === 'preview'
@@ -257,18 +259,32 @@ try {
   const message = {
     ...first, id: 'incoming', seq: 5, content: '', type: 'image', sender_id: peer.user_id,
     sender: { ...peer, id: peer.user_id }, media: [
-      { ...both('still'), filename: 'still.png', mime_type: 'image/png' },
+      { ...both('still'), filename: 'still.png', mime_type: 'image/png', size_bytes: Buffer.from(png.split(',')[1], 'base64').length },
       { ...both('motion'), filename: 'motion.gif' },
     ],
   }
   await push({ event: 'message.new', data: { conversation_id: group.id, message } })
   const gallery = flow.locator('article[data-seq="5"] .gallery')
   const preview = app.locator('#preview[open]')
-  const copy = preview.getByRole('button', { name: '复制图片', exact: true })
+  const more = preview.getByRole('button', { name: '更多操作' })
+  const actions = preview.getByRole('menu', { name: '更多操作' })
+  const copy = actions.getByRole('menuitem', { name: '复制图片', exact: true })
+  const save = actions.getByRole('menuitem', { name: '保存原文件' })
+  const addSticker = actions.getByRole('menuitem', { name: '存为表情包' })
+  async function openActions() {
+    await more.click()
+    await actions.waitFor()
+    assert.equal(await more.getAttribute('aria-expanded'), 'true')
+  }
+  async function checkDismissed() {
+    assert.equal(await more.getAttribute('aria-expanded'), 'false')
+    assert.ok(await actions.isHidden())
+  }
   const copied = preview.getByText('已复制', { exact: true })
   async function checkCopy(trigger, size) {
     await trigger()
     await copied.waitFor()
+    await checkDismissed()
     assert.deepEqual(await page.evaluate(async () => {
       const [item] = await navigator.clipboard.read()
       const bitmap = await createImageBitmap(await item.getType('image/png'))
@@ -290,8 +306,29 @@ try {
   await preview.locator('img[src^="data:image/png"]').waitFor()
   assert.ok(await full.evaluate(image => window.photo === image))
   delayed.delete('still')
-  await preview.getByRole('button', { name: '存为表情包' }).waitFor()
+  await checkDismissed()
+  assert.equal(await preview.locator('.lightbox-page').textContent(), '1 / 2')
+  assert.deepEqual(await preview.locator('.lightbox-tools > button').evaluateAll(buttons =>
+    buttons.map(button => button.title)), ['缩小', '还原为 100%', '放大', '更多操作', '关闭预览'])
+  await openActions()
+  assert.equal(await copy.getAttribute('aria-keyshortcuts'), 'Meta+C Control+C')
+  assert.equal(await copy.locator('kbd').textContent(), process.platform === 'darwin' ? '⌘C' : 'Ctrl+C')
+  assert.ok(await copy.evaluate(el => document.activeElement === el))
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await save.evaluate(el => document.activeElement === el))
+  await page.keyboard.press('Escape')
+  await checkDismissed()
+  assert.ok(await more.evaluate(el => document.activeElement === el))
+  await openActions()
+  await preview.locator('.lightbox-frame').click({ position: { x: 8, y: 8 } })
+  await checkDismissed()
+  await openActions()
+  await addSticker.click()
+  await preview.getByText('已存为表情包').waitFor()
+  assert.deepEqual(addedStickers, ['still'])
+  await checkDismissed()
   await preview.getByRole('button', { name: '放大' }).click()
+  await openActions()
   await checkCopy(() => copy.click(), 10)
   await app.locator('#mediaMode').click()
   await gallery.locator('.photo img').nth(1).waitFor()
@@ -301,15 +338,19 @@ try {
   await motion.click()
   const stale = await pending(originals, 1)
   assert.equal(await full.getAttribute('src'), png)
+  await openActions()
   await page.keyboard.press('ArrowLeft')
   await preview.getByRole('button', { name: '下一张' }).waitFor()
+  await checkDismissed()
   await preview.locator('img[src^="data:image/png"]').waitFor()
   stale.finish()
   await preview.getByRole('button', { name: '下一张' }).click()
   const saving = await pending(originals, 2)
-  await copy.waitFor()
+  assert.equal(await preview.locator('.lightbox-page').textContent(), '2 / 2')
+  await openActions()
   const download = page.waitForEvent('download')
-  await preview.getByRole('button', { name: '保存图片' }).click()
+  await save.click()
+  await checkDismissed()
   assert.equal(await full.getAttribute('src'), png)
   saving.finish()
   const saved = await download
@@ -327,11 +368,17 @@ try {
   }, 1)
   delayed.delete('motion')
   await gallery.locator('.photo').first().click()
-  await copy.waitFor()
+  await more.waitFor()
   await page.setViewportSize({ width: 280, height: 640 })
   assert.ok(await preview.evaluate(el => {
-    const tools = el.querySelector('.lightbox-tools').getBoundingClientRect()
-    return tools.left >= 0 && tools.right <= innerWidth && tools.bottom <= el.querySelector('.lightbox-frame').getBoundingClientRect().top
+    const tools = el.querySelector('.lightbox-tools')
+    const controls = [tools, ...tools.querySelectorAll(':scope > button')]
+    return controls.every(control => {
+      const box = control.getBoundingClientRect()
+      const style = getComputedStyle(control)
+      return box.left >= 0 && box.right <= innerWidth && box.bottom <= el.querySelector('.lightbox-frame').getBoundingClientRect().top &&
+        style.backgroundColor === 'rgba(0, 0, 0, 0)' && style.color === 'rgb(255, 255, 255)'
+    })
   }))
   assert.ok(await preview.evaluate(el => {
     const text = document.createElement('span')
@@ -343,6 +390,11 @@ try {
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true, cancelable: true }))
     text.remove()
     return allowed
+  }))
+  await openActions()
+  assert.ok(await actions.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    return box.left >= 0 && box.right <= innerWidth && box.bottom <= innerHeight && el.scrollWidth === el.clientWidth
   }))
   await checkCopy(() => page.keyboard.press('Meta+c'), 10)
   assert.ok(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown',
@@ -369,7 +421,13 @@ try {
   assert.ok(await row.evaluate(el => el === window.cardRow))
   await row.locator('.extendCard .photo').first().click()
   await preview.locator('img[src^="data:image/gif"]').waitFor()
+  await openActions()
+  assert.equal(await actions.getByRole('menuitem').count(), 2)
+  assert.equal(await addSticker.count(), 0)
   await page.keyboard.press('Escape')
+  await checkDismissed()
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
   const movie = { ...message, seq: 7, id: 'movie', type: 'video', media: [both('movie', 'video')] }
   await push({ event: 'message.new', data: { conversation_id: group.id, message: movie } })
   const inline = flow.locator('article[data-seq="7"] .inlineVideo')
@@ -418,23 +476,26 @@ try {
   await app.locator('#videoPreview video:not([src])').waitFor({ state: 'attached' })
 
   await gallery.locator('.photo').last().click()
+  await openActions()
   await copy.evaluate(() => {
     navigator.clipboard.write = () => new Promise((_, reject) => {
       window.denyWrite = () => reject(new DOMException('denied', 'NotAllowedError'))
     })
   })
   await copy.click()
-  const copying = preview.getByRole('button', { name: '复制中…' })
-  assert.ok(await copying.isDisabled())
-  await copying.evaluate(() => window.denyWrite())
+  await checkDismissed()
+  await openActions()
+  assert.ok(await copy.isDisabled())
+  await copy.evaluate(() => window.denyWrite())
   await preview.getByText(/无法复制图片/).waitFor()
   assert.ok(await copy.isEnabled())
   await preview.getByRole('button', { name: '关闭预览' }).click()
+  await preview.waitFor({ state: 'hidden' })
   assert.equal(await app.locator('.roomHead .avatar, #flow .avatar').count(), 0)
   assert.deepEqual(errors, [])
   console.log('PASS: bundled Cowork iframe, avatar-free headers, sender mentions, folding, nickname previews, IME, ACK ordering, retries, room drafts, stickers, multi-image and video sends')
   console.log('PASS: dual media, same-time WS refresh, card covers and albums, slide changes, delayed clipboard/save, video swap, seek, audio state and cancellation')
-  console.log('PASS: attachment and inline lightbox, PNG clipboard, GIF conversion and original download, Ctrl+C / Cmd+C, text selection, denied clipboard and narrow layout')
+  console.log('PASS: lightbox menu, outside click, Escape and focus, sticker availability, PNG clipboard, GIF conversion and original download, Ctrl+C / Cmd+C, text selection, denied clipboard and narrow layout')
 } finally {
   await browser.close()
 }

@@ -60,40 +60,48 @@ function showPreview(group: MediaItem[], item: MediaItem, loaded: Loaded) {
       if (active()) showPreview(group, next, image)
     } catch { if (active()) toast('无法载入图片') }
   }
-  const copy = action('复制图片', async () => {
-    copy.textContent = '复制中…'
+  function menuItem(label: string, glyph: string, run: () => Promise<void>) {
+    const button = action(label, run, '')
+    button.setAttribute('role', 'menuitem')
+    button.tabIndex = -1
+    button.prepend(icon(glyph))
+    return button
+  }
+  const copy = menuItem('复制图片', 'copy', async () => {
+    toast('复制中…')
     let result = '已复制'
     try {
       await original.copy()
     } catch (error) {
       result = error instanceof DOMException && error.name === 'NotAllowedError'
-        ? '无法复制图片，请检查剪贴板权限或选择「保存图片」'
-        : '当前图片无法复制，请尝试「保存图片」'
+        ? '无法复制图片，请检查剪贴板权限或选择「保存原文件」'
+        : '当前图片无法复制，请尝试「保存原文件」'
     }
-    copy.textContent = '复制图片'
     if (current()) toast(result)
-  }, 'imageAction')
-  copy.title = '复制图片（⌘C / Ctrl+C）'
+  })
+  const shortcut = element('kbd', '', /Mac|iPhone|iPad|iPod/.test(navigator.platform) ? '⌘C' : 'Ctrl+C')
+  shortcut.setAttribute('aria-hidden', 'true')
+  copy.append(shortcut)
   copy.setAttribute('aria-keyshortcuts', 'Meta+C Control+C')
-  const download = action('保存图片', async () => {
+  const download = menuItem('保存原文件', 'download', async () => {
     try { await original.save(name) }
     catch { if (current()) toast('无法保存图片，请检查下载权限') }
-  }, 'imageAction')
-  const sticker = save && action('存为表情包', save, '', 'saveSticker')
+  })
+  const menu = get('#lightbox-menu')
+  menu.replaceChildren(copy, download)
+  if (save) menu.append(menuItem('存为表情包', 'saveSticker', save))
   const previous = action('上一张', () => move(-1), 'lightbox-step previous', 'chevron')
   const next = action('下一张', () => move(1), 'lightbox-step next', 'chevron')
   if (index > 0) preview.append(previous)
   if (index + 1 < group.length) preview.append(next)
-  get('#preview .lightbox-tools').prepend(copy, download, ...(sticker ? [sticker] : []))
+  get('#preview .lightbox-page').textContent = group.length > 1 ? `${index + 1} / ${group.length}` : ''
   full.src = loaded.value.src
   if (!preview.open) preview.showModal()
   const unbind = bindLightbox(preview, () => copy.click(), group.length > 1 ? move : undefined)
   function cleanup() {
     clearPreview = undefined
     unbind()
-    copy.remove()
-    download.remove()
-    sticker?.remove()
+    menu.replaceChildren()
     previous.remove()
     next.remove()
     const notice = preview.querySelector<HTMLElement>('#notice')

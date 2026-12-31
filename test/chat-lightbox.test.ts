@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { copyImage, originalImage, saveImage } from '../vendor/chat-core/chat-image-actions.ts'
-import { isImageCopyShortcut } from '../vendor/chat-core/chat-lightbox.ts'
+import { bindLightbox, isImageCopyShortcut } from '../vendor/chat-core/chat-lightbox.ts'
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
 const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
@@ -38,6 +38,103 @@ function clipboard(t: TestContext) {
   } })
   return writes
 }
+
+// Exercise the same dialog and document listeners as the panel, including cleanup between slides.
+function lightbox(t: TestContext, copy = () => {}) {
+  const doc = Object.assign(new EventTarget(), { activeElement: null as EventTarget | null, getSelection: () => '' })
+  replaceGlobal(t, 'document', doc)
+  replaceGlobal(t, 'ResizeObserver', class {
+    observe() {}
+    disconnect() {}
+  })
+  class Button extends EventTarget {
+    disabled = false
+    attributes = new Map<string, string>()
+    focus() { doc.activeElement = this }
+    contains(target: EventTarget) { return target === this }
+    setAttribute(key: string, value: string) { this.attributes.set(key, value) }
+  }
+  const more = new Button()
+  const items = [new Button(), new Button(), new Button()]
+  const menu = Object.assign(new EventTarget(), {
+    hidden: true, contains: (target: EventTarget) => items.some(item => item === target),
+    querySelectorAll: () => items.filter(item => !item.disabled),
+  })
+  const photo = Object.assign(new EventTarget(), { style: {}, classList: { toggle() {} } })
+  const frame = { querySelector: () => photo }
+  const dialog = Object.assign(new EventTarget(), {
+    open: true, close() { this.open = false },
+    querySelector(selector: string) {
+      if (selector === '.lightbox-frame') return frame
+      if (selector === '#lightbox-more') return more
+      if (selector === '#lightbox-menu') return menu
+      return new Button()
+    },
+  })
+  const unbind = bindLightbox(dialog as unknown as HTMLDialogElement, copy)
+  t.after(unbind)
+  function press(key: string, options: KeyboardEventInit = {}) {
+    return !doc.dispatchEvent(Object.assign(new Event('keydown', { cancelable: true }),
+      { key, ctrlKey: false, metaKey: false, ...options }))
+  }
+  return { doc, dialog, items, more, menu, press, unbind, toggle: () => more.dispatchEvent(new Event('click')) }
+}
+
+test('more menu toggles, wraps focus past busy actions and dismisses on outside pointer or unbind', t => {
+  const { doc, dialog, items, more, menu, press, toggle, unbind } = lightbox(t)
+  items[1].disabled = true
+  toggle()
+  assert.equal(menu.hidden, false)
+  assert.equal(more.attributes.get('aria-expanded'), 'true')
+  assert.equal(doc.activeElement, items[0])
+  assert.ok(press('ArrowUp'))
+  assert.equal(doc.activeElement, items[2])
+  assert.ok(press('ArrowDown'))
+  assert.equal(doc.activeElement, items[0])
+  assert.ok(press('ArrowDown'))
+  assert.equal(doc.activeElement, items[2])
+  toggle()
+  assert.equal(menu.hidden, true)
+  toggle()
+  dialog.dispatchEvent(new Event('pointerdown'))
+  assert.ok(menu.hidden && dialog.open)
+  assert.equal(more.attributes.get('aria-expanded'), 'false')
+  toggle()
+  unbind()
+  toggle()
+  assert.ok(menu.hidden)
+  assert.equal(press('Escape'), false)
+})
+
+test('Escape and native cancel dismiss the menu first and a second Escape closes the lightbox', t => {
+  const { doc, dialog, menu, more, press, toggle } = lightbox(t)
+  toggle()
+  assert.equal(dialog.dispatchEvent(new Event('cancel', { cancelable: true })), false)
+  assert.ok(menu.hidden && dialog.open)
+  toggle()
+  assert.equal(press('Escape', { isComposing: true }), false)
+  assert.ok(!menu.hidden)
+  assert.ok(press('Escape'))
+  assert.ok(menu.hidden && dialog.open)
+  assert.equal(doc.activeElement, more)
+  assert.ok(press('Escape', { repeat: true }))
+  assert.ok(dialog.open)
+  assert.ok(press('Escape'))
+  assert.equal(dialog.open, false)
+})
+
+test('Ctrl+C and Cmd+C trigger a single copy with the menu closed or open and stop after close', t => {
+  let copies = 0
+  const { dialog, press, toggle } = lightbox(t, () => { copies++ })
+  assert.ok(press('c', { ctrlKey: true }))
+  assert.ok(press('c', { ctrlKey: true, repeat: true }))
+  assert.equal(copies, 1)
+  toggle()
+  assert.ok(press('C', { metaKey: true }))
+  dialog.close()
+  assert.equal(press('c', { metaKey: true }), false)
+  assert.equal(copies, 2)
+})
 
 test('lightbox copies the original PNG bytes without a canvas or another request', async t => {
   const writes = clipboard(t)
@@ -140,6 +237,29 @@ test('copy and save wait for the original even before the lightbox has upgraded'
   assert.deepEqual(Buffer.from(await (await writes[0]).arrayBuffer()), Buffer.from(png.split(',')[1], 'base64'))
   assert.equal(shown.src, png)
   assert.equal(count, 1)
+})
+
+test('failed original requests never copy or download the preview and allow retry', async t => {
+  const writes = clipboard(t)
+  const downloads: string[] = []
+  replaceGlobal(t, 'document', { createElement(tag: string) {
+    if (tag === 'a') return { download: '', href: '', click() { downloads.push(this.href) } }
+    return { ...image(''), async decode() {} }
+  } })
+  let requests = 0
+  const shown = image(gif)
+  const actions = originalImage(shown, async () => {
+    if (++requests === 1) throw new Error('offline')
+    return png
+  }, () => true)
+  await Promise.all([assert.rejects(actions.copy(), /offline/), assert.rejects(actions.save('shot'), /offline/)])
+  await assert.rejects(writes[0], /offline/)
+  assert.equal(shown.src, gif)
+  assert.deepEqual(downloads, [])
+  await Promise.all([actions.copy(), actions.save('shot')])
+  assert.deepEqual(Buffer.from(await (await writes[1]).arrayBuffer()), Buffer.from(png.split(',')[1], 'base64'))
+  assert.deepEqual(downloads, [png])
+  assert.equal(requests, 2)
 })
 
 test('a late decode cannot replace a new slide or a closed lightbox, and decode errors preserve the preview', async t => {

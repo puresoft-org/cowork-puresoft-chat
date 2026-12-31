@@ -128,9 +128,13 @@
   <dialog id="preview" aria-label="图片预览">
     <div class="lightbox-frame"><img alt="图片预览" draggable="false"></div>
     <div class="lightbox-tools" role="group" aria-label="图片控制">
+      <span class="lightbox-page" aria-live="polite"></span>
       <button data-zoom="out" data-icon="remove" title="缩小"></button>
       <button data-zoom="reset" title="还原为 100%">100%</button>
       <button data-zoom="in" data-icon="plus" title="放大"></button>
+      <button id="lightbox-more" data-icon="more" title="更多操作" aria-haspopup="menu"
+        aria-controls="lightbox-menu" aria-expanded="false"></button>
+      <div id="lightbox-menu" role="menu" aria-labelledby="lightbox-more" hidden></div>
       <button data-zoom="close" data-icon="close" title="关闭预览"></button>
     </div>
   </dialog>

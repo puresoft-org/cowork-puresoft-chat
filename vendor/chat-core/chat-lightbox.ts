@@ -36,6 +36,8 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
   const image = frame.querySelector('img')!
   const button = (name: string) => dialog.querySelector<HTMLButtonElement>('[data-zoom="' + name + '"]')!
   const minus = button('out'), reset = button('reset'), plus = button('in')
+  const more = dialog.querySelector<HTMLButtonElement>('#lightbox-more')!
+  const menu = dialog.querySelector<HTMLElement>('#lightbox-menu')!
   const events = new AbortController()
   const { signal } = events
   const pointers = new Map<number, Point>()
@@ -65,9 +67,33 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
     close: () => dialog.close(),
   }
   for (const [name, action] of Object.entries(actions)) button(name).addEventListener('click', action, { signal })
-  // A temporarily disabled toolbar button can leave focus on the document body.
+  function focusMenuItem(key: string) {
+    menu.hidden = false
+    more.setAttribute('aria-expanded', 'true')
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('button:enabled'))
+    const index = items.findIndex(item => item === document.activeElement)
+    if (key === 'Home') items[0]?.focus()
+    else if (key === 'End') items.at(-1)?.focus()
+    else if (key === 'ArrowUp') (items[index - 1] ?? items.at(-1))?.focus()
+    else (items[index + 1] ?? items[0])?.focus()
+  }
+  function closeMenu() {
+    if (menu.hidden) return
+    menu.hidden = true
+    more.setAttribute('aria-expanded', 'false')
+    if (dialog.open) more.focus({ preventScroll: true })
+  }
+  more.addEventListener('click', () => menu.hidden ? focusMenuItem('Home') : closeMenu(), { signal })
+  menu.addEventListener('click', e => { if (e.target !== menu) closeMenu() }, { signal })
+  dialog.addEventListener('cancel', e => {
+    if (menu.hidden) return
+    e.preventDefault()
+    closeMenu()
+  }, { signal })
+
+  // A temporarily disabled menu item can leave focus on the document body.
   document.addEventListener('keydown', e => {
-    if (!dialog.open) return
+    if (!dialog.open || e.defaultPrevented) return
     if (isImageCopyShortcut(e, document.getSelection()?.toString() ?? '')) {
       e.preventDefault()
       e.stopPropagation()
@@ -75,13 +101,23 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
       return
     }
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
+    if (e.key === 'Tab') { closeMenu(); return }
     switch (e.key) {
+      case 'ArrowUp': case 'ArrowDown':
+        if (menu.hidden && e.target !== more) return
+        focusMenuItem(e.key); break
+      case 'Home': case 'End':
+        if (menu.hidden) return
+        focusMenuItem(e.key); break
       case 'ArrowLeft': if (!move) return; move(-1); break
       case 'ArrowRight': if (!move) return; move(1); break
       case '+': case '=': actions.in(); break
       case '-': actions.out(); break
       case '0': actions.reset(); break
-      case 'Escape': actions.close(); break
+      case 'Escape':
+        if (!menu.hidden) closeMenu()
+        else if (!e.repeat) actions.close()
+        break
       default: return
     }
     e.preventDefault()
@@ -93,6 +129,7 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
     return { x: e.clientX - rect.x - rect.width / 2, y: e.clientY - rect.y - rect.height / 2 }
   }
   dialog.addEventListener('wheel', e => {
+    if (menu.contains(e.target as Node)) return
     e.preventDefault()
     tap = undefined
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? frame.clientHeight : 1
@@ -112,6 +149,11 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
   }, { signal })
 
   dialog.addEventListener('pointerdown', e => {
+    // Consume a backdrop tap that dismisses the menu before starting a gesture.
+    if (!menu.hidden && !menu.contains(e.target as Node) && !more.contains(e.target as Node)) {
+      closeMenu()
+      return
+    }
     if (e.button !== 0 || !(e.target instanceof HTMLElement) || e.target.closest('.lightbox-tools, .lightbox-step')) return
     e.target.setPointerCapture(e.pointerId)
     const at = point(e)
@@ -153,6 +195,7 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?:
   dialog.addEventListener('lostpointercapture', cancel, { signal })
 
   return () => {
+    closeMenu()
     events.abort()
     resize.disconnect()
   }
