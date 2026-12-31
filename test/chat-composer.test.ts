@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { after, beforeEach, mock, test } from 'node:test'
 import { setImmediate } from 'node:timers/promises'
 import { updateFriend, updateUser } from '../vendor/chat-core/chat-profiles.ts'
+import { displayConnection } from '../vendor/chat-core/chat-sidebar.ts'
 import type { ConversationMember, ConversationSummary, Friend, Message, UserMessage, UserProfileUpdate } from '../vendor/chat-core/sdk/types.ts'
 
 // The HTML panel runs in a webview. Exercise its real handlers and row reconciliation
@@ -319,6 +321,43 @@ function groupMessage(content: string, seq = 1) {
 }
 
 const candidates = () => get('#mentions').querySelectorAll('.candidate')
+
+test('the room title owns a single ordered set of subtitles in the template and shipped app', () => {
+  for (const path of ['../vendor/chat-core/chat.html', '../bundle/app.html']) {
+    const html = readFileSync(new URL(path, import.meta.url), 'utf8')
+    const header = html.match(/<header class="roomHead">([\s\S]*?)<\/header>/)?.[1]
+    assert.ok(header, path)
+    assert.equal(html.match(/id="typing"/g)?.length, 1, path)
+    const title = header.match(/<div class="grow">([\s\S]*?)<\/div>/)?.[1]
+    assert.ok(title, path)
+    assert.deepEqual(Array.from(title.matchAll(/id="([^"]+)"/g), match => match[1]),
+      ['roomTitle', 'roomState', 'typing', 'roomInfo'], path)
+    assert.match(title, /<small id="roomState"[^>]*hidden><\/small>/, path)
+    assert.match(title, /<small id="typing" role="status"><\/small>/, path)
+  }
+})
+
+test('typing and connection changes preserve the room info and clear typing on room switch', async () => {
+  await room.open(group(), 'me', false)
+  const account = document.querySelector<HTMLElement>('#state')!
+  const state = document.querySelector<HTMLElement>('#roomState')!
+  const event = { conversation_id: 'g', user_id: 'other', display_name: '小李', is_typing: true }
+  const subtitles = () => [state.hidden, state.textContent, get('#typing').textContent, get('#roomInfo').textContent]
+  displayConnection(account, state, 'connected', false)
+  assert.deepEqual(subtitles(), [true, '', '', '4 位成员'])
+  room.typing(event)
+  assert.deepEqual(subtitles(), [true, '', '小李 正在输入…', '4 位成员'])
+  displayConnection(account, state, 'disconnected', false)
+  assert.deepEqual(subtitles(), [false, '本机离线', '小李 正在输入…', '4 位成员'])
+  room.typing({ ...event, is_typing: false })
+  assert.deepEqual(subtitles(), [false, '本机离线', '', '4 位成员'])
+  displayConnection(account, state, 'connected', false)
+  assert.deepEqual(subtitles(), [true, '', '', '4 位成员'])
+  room.typing({ ...event, user_id: 'bot', display_name: '助手' })
+  assert.equal(get('#typing').textContent, '助手 响应中')
+  await open('other')
+  assert.deepEqual(subtitles(), [true, '', '', '离线'])
+})
 
 test('group picker enforces boundaries, selection and composition, lists bots first and binds same labels to distinct handles', async () => {
   type('@')

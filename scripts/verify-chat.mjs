@@ -86,9 +86,83 @@ function tool(name, args) {
   }
 }
 
+async function verifyTypingLayout(page, app, push) {
+  // Keep a nonzero scrollTop even when reading above the latest message.
+  for (let seq = 8; seq <= 40; seq++) {
+    const message = { ...first, id: 'history-' + seq, seq, content: '聊天记录 ' + seq, mentions: [] }
+    await push({ event: 'message.new', data: { conversation_id: group.id, message } })
+  }
+  await app.locator('#flow article[data-seq="40"]').waitFor()
+  const history = app.locator('#history')
+  const typing = app.locator('#typing')
+  const type = name => push({ event: 'typing', data: {
+    conversation_id: group.id, user_id: peer.user_id, display_name: name, is_typing: !!name,
+  } })
+  // The wire event has one display_name. Simulate a long list of names in that field.
+  const names = Array.from({ length: 30 }, (_, i) => '群成员' + i).join('、')
+  const layout = () => history.evaluate(async list => {
+    // Let resize observers and scrolling settle before comparing unrounded CSS pixels.
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
+    const header = document.querySelector('.roomHead').getBoundingClientRect()
+    const subtitle = Array.from(document.querySelectorAll('.roomHead small'))
+      .find(el => el.checkVisibility()).getBoundingClientRect()
+    const input = document.querySelector('#input').getBoundingClientRect()
+    const last = Array.from(list.querySelectorAll('#flow article')).at(-1).getBoundingClientRect()
+    const rect = list.getBoundingClientRect()
+    return {
+      headerTop: header.top, headerHeight: header.height,
+      subtitleTop: subtitle.top, subtitleHeight: subtitle.height,
+      historyTop: rect.top, historyHeight: rect.height, scrollTop: list.scrollTop,
+      fromBottom: list.scrollHeight - list.clientHeight - list.scrollTop, lastBottom: last.bottom,
+      inputTop: input.top, inputHeight: input.height,
+    }
+  })
+  for (const width of [340, 960]) {
+    await page.setViewportSize({ width, height: 640 })
+    for (const offset of [0, 120]) {
+      await history.evaluate((list, offset) => {
+        list.scrollTop = list.scrollHeight - list.clientHeight - offset
+      }, offset)
+      const baseline = await layout()
+      assert.ok(baseline.scrollTop > 0)
+      assert.equal(baseline.fromBottom, offset)
+      const check = async (id, text) => {
+        await app.locator('#' + id).and(app.getByText(text, { exact: true })).waitFor()
+        assert.deepEqual(await layout(), baseline, width + 'px, offset ' + offset + ', ' + id)
+        assert.deepEqual(await app.locator('.roomHead small:visible').evaluateAll(nodes => nodes.map(n => n.id)), [id])
+      }
+      await check('roomInfo', '3 位成员')
+      await type('小李')
+      await check('typing', '小李 正在输入…')
+      assert.equal(await typing.evaluate(el => getComputedStyle(el, '::before').animationName), 'spin')
+      await type(names)
+      await check('typing', names + ' 正在输入…')
+      assert.ok(await typing.evaluate(el => {
+        const style = getComputedStyle(el)
+        return el.scrollWidth > el.clientWidth && style.whiteSpace === 'nowrap' &&
+          style.overflow === 'hidden' && style.textOverflow === 'ellipsis'
+      }))
+      await push({ event: 'state', data: 'disconnected' })
+      await check('roomState', '本机离线')
+      assert.equal(await typing.textContent(), names + ' 正在输入…')
+      await type('')
+      await app.locator('#typing:empty').waitFor({ state: 'attached' })
+      await check('roomState', '本机离线')
+      await push({ event: 'state', data: 'connected' })
+      await check('roomInfo', '3 位成员')
+      await type('小李')
+      await check('typing', '小李 正在输入…')
+      await type('')
+      await check('roomInfo', '3 位成员')
+    }
+    console.log('PASS: ' + width + 'px room subtitles, 0px shift at bottom and in scrollback')
+  }
+}
+
 try {
   const page = await browser.newPage({ viewport: { width: 440, height: 780 }, locale: 'zh-CN', offline: true })
   page.setDefaultTimeout(5000)
+  page.on('console', msg => { if (msg.type() === 'error') errors.push(msg.text()) })
   await page.route('http://localhost/', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body>' }))
   await page.goto('http://localhost/')
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: 'http://localhost' })
@@ -492,6 +566,7 @@ try {
   await preview.getByRole('button', { name: '关闭预览' }).click()
   await preview.waitFor({ state: 'hidden' })
   assert.equal(await app.locator('.roomHead .avatar, #flow .avatar').count(), 0)
+  await verifyTypingLayout(page, app, push)
   assert.deepEqual(errors, [])
   console.log('PASS: bundled Cowork iframe, avatar-free headers, sender mentions, folding, nickname previews, IME, ACK ordering, retries, room drafts, stickers, multi-image and video sends')
   console.log('PASS: dual media, same-time WS refresh, card covers and albums, slide changes, delayed clipboard/save, video swap, seek, audio state and cancellation')
