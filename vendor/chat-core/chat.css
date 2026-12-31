@@ -448,9 +448,12 @@ pre code { background: transparent; border: none; padding: 0; user-select: text;
   width: 128px; max-height: 128px; aspect-ratio: auto !important; border-radius: 0; background: transparent;
 }
 .stickerMessage .photo img { max-height: 128px; object-fit: contain }
-#videoPreview { width: min(680px, 94vw) }
-#videoPreview .external { font-size: 12px; padding: 0 5px }
-#videoPreview video { display: block; width: 100%; max-height: 75vh }
+#videoPreview[open] {
+  display: flex; flex-direction: column; width: 100vw; height: 100dvh;
+  max-width: none; max-height: none; border: 0; border-radius: 0;
+}
+#videoPreview :is(.external, .saveVideo) { font-size: 12px; padding: 0 5px }
+#videoPreview video { flex: 1; min-height: 0; width: 100%; background: black; object-fit: contain }
 #videoPreview [role=status]:not(:empty) { font-size: 12px; padding: 24px; color: var(--muted); text-align: center }
 footer {
   position: relative; margin: 0 14px 14px; padding: 9px 7px 7px; border: 1px solid var(--line);
@@ -618,3 +621,29 @@ aside { container-type: inline-size }
   .conversation .line { gap: 3px }
   .conversation strong { font-size: 13px }
 }
+
+#preview .lightbox-step {
+  position: absolute; top: 50%; width: 32px; height: 40px; color: white;
+  background: rgb(7 15 19 / 62%); border-radius: 20px;
+}
+.lightbox-step.previous { left: 6px; transform: rotate(180deg) }
+.lightbox-step.next { right: 6px }
+
+.inlineVideo {
+  position: relative; width: 230px; max-width: 100%; overflow: hidden;
+  aspect-ratio: 16 / 9; background: var(--subtle); border-radius: var(--radius);
+}
+.inlineVideo video { width: 100%; height: 100%; object-fit: contain }
+.inlineVideo .icon {
+  position: absolute; width: 38px; height: 38px; padding: 9px;
+  color: white; background: rgb(7 15 19 / 65%); border-radius: 50%;
+}
+
+.extendCard {
+  display: grid; justify-items: start; gap: 4px; max-width: 100%;
+  padding: 8px; background: var(--surface); border-radius: var(--radius);
+  border: 1px solid var(--line); overflow-wrap: anywhere;
+}
+.extendCard small { color: var(--muted) }
+.extendCard .photo:not(:only-child) { width: 96px; aspect-ratio: 1 !important }
+.extendCard .photo:not(:only-child) img { height: 100% }

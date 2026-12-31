@@ -295,6 +295,7 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
   send.onclick = submit
 
   function open(next?: ConversationSummary, self = '') {
+    resetImages()
     stickers.close()
     typing(false)
     hide()
@@ -333,7 +334,6 @@ export function createComposer(enqueue: ReturnType<typeof createOutbox>['enqueue
       for (const saved of drafts.values()) disposeDraft(saved)
       open()
       drafts.clear()
-      resetImages()
     },
   }
 }

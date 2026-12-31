@@ -1,15 +1,21 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   attachmentLimit, checkSticker, imageChunk, imageDownloadChunk, imageFilename, imageMime, imageTypes,
   stickerLimit, stickerTypes, uploadLimit, videoLimit, videoMime, videoTypes,
   type ClipboardImage, type ImagePart, type ImageUpload,
 } from './chat-protocol.ts'
 import { readClipboardImages, type ClipboardSource } from './chat-clipboard.ts'
+import type { ExtendCard, MediaVariant } from './sdk/types.ts'
 import type { PuresoftUserClient } from './sdk/user.ts'
 
 const maxImage = 25 * 1024 * 1024
 // Leave space for two concurrent full-size downloads after base64 encoding.
 const cacheBudget = 72 * 1024 * 1024
+
+function mediaKey(id: string, variant: MediaVariant) {
+  if (variant !== 'preview' && variant !== 'original') throw new Error('无效媒体版本')
+  return variant + ':' + id
+}
 
 type Kind = 'image' | 'sticker' | 'video'
 type Upload = Pick<ImagePart, 'convId' | 'filename' | 'mimeType'> & {
@@ -25,8 +31,11 @@ export class ChatImages {
   private readonly clipboard = new Map<string, ClipboardSource>()
   private readonly cache = new Map<string, string>()
   private readonly pending = new Map<string, Promise<string>>()
+  private readonly covers = new Map<string, { original: string; preview?: string | null }>()
   private size = 0
-  private video?: { id: string; bytes: Promise<Uint8Array>; expiry?: NodeJS.Timeout }
+  private readonly videos = new Map<string, {
+    key: string; bytes: Promise<Uint8Array>; controller: AbortController; expiry: NodeJS.Timeout
+  }>()
 
   constructor(
     private readonly client: PuresoftUserClient,
@@ -34,7 +43,7 @@ export class ChatImages {
     private readonly readImages = readClipboardImages,
   ) {
     signal.addEventListener('abort', () => {
-      this.releaseVideo()
+      for (const id of this.videos.keys()) this.releaseVideo(id)
       for (const id of this.uploads.keys()) this.discardUpload(id)
     }, { once: true })
   }
@@ -131,8 +140,23 @@ export class ChatImages {
     return this.sendMedia(media, filename, mimeType, kind)
   }
 
-  private async download(id: string) {
-    const bytes = Buffer.from(await this.client.downloadMedia(id, maxImage))
+  // Some cards have signed links only. Bind them to a local ID when returning
+  // the card so the panel can never ask the worker to fetch an arbitrary URL.
+  bindCover(card: ExtendCard) {
+    if (card.cover_media_id || !card.cover_url || card.media?.some(m => m.url === card.cover_url)) return card
+    const id = 'cover:' + createHash('sha256').update(card.cover_url).digest('hex')
+    this.covers.delete(id)
+    if (this.covers.size >= 512) this.covers.delete(this.covers.keys().next().value!)
+    this.covers.set(id, { original: card.cover_url, preview: card.cover_preview_url })
+    return { ...card, cover_media_id: id }
+  }
+
+  private async download(id: string, variant: MediaVariant, key: string) {
+    const cover = this.covers.get(id)
+    const coverLink = cover?.[variant]
+    if (cover && !coverLink) throw new Error('无效封面地址')
+    const bytes = Buffer.from(coverLink ? await this.client.downloadCover(coverLink, maxImage)
+      : await this.client.downloadMedia(id, maxImage, variant))
     const mime = imageMime(bytes)
     if (!mime) throw new Error('图片格式不支持')
     const url = 'data:' + mime + ';base64,' + bytes.toString('base64')
@@ -141,54 +165,66 @@ export class ChatImages {
       this.size -= this.cache.get(oldest)!.length
       this.cache.delete(oldest)
     }
-    this.cache.set(id, url)
+    this.cache.set(key, url)
     this.size += url.length
     return url
   }
 
-  private releaseVideo() {
-    clearTimeout(this.video?.expiry)
-    this.video = undefined
+  releaseVideo(transferId: string) {
+    const transfer = this.videos.get(transferId)
+    if (transfer) {
+      clearTimeout(transfer.expiry)
+      this.videos.delete(transferId)
+      transfer.controller.abort()
+    }
+    return null
   }
 
-  // The desktop frame can play blobs, but cannot load a remote video URL. Keep at
-  // most one transfer per login and release abandoned previews after a short idle.
-  async videoPart(id: string, offset: number) {
+  // Inline and full-screen players may be reading different variants concurrently.
+  // Each reader owns its cursor and cancellation, even across shared workspaces.
+  async videoPart(id: string, offset: number, variant: MediaVariant = 'original', transferId = 'legacy:' + variant) {
     if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('无效视频偏移量')
+    if (!transferId || typeof transferId !== 'string' || transferId.length > 64) throw new Error('无效视频请求')
     this.signal.throwIfAborted()
-    if (!offset && this.video?.id !== id) {
-      if (this.video && !this.video.expiry) throw new Error('正在下载另一个视频')
-      this.releaseVideo()
-      this.video = { id, bytes: this.client.downloadMedia(id, videoLimit) }
+    const key = mediaKey(id, variant)
+    if (!offset) {
+      this.releaseVideo(transferId)
+      if (this.videos.size >= 3) throw new Error('正在下载另一个视频')
+      const controller = new AbortController()
+      this.videos.set(transferId, {
+        key, controller, bytes: this.client.downloadMedia(id, videoLimit, variant, controller.signal),
+        expiry: setTimeout(() => this.releaseVideo(transferId), 120_000).unref(),
+      })
     }
-    const current = this.video
-    if (!current || current.id !== id) throw new Error('请重新打开视频')
+    const current = this.videos.get(transferId)
+    if (!current || current.key !== key) throw new Error('请重新打开视频')
     try {
       const bytes = await current.bytes
-      this.signal.throwIfAborted()
-      if (current !== this.video || offset >= bytes.length) throw new Error('视频读取失败')
+      current.controller.signal.throwIfAborted()
+      if (offset >= bytes.length) throw new Error('视频读取失败')
       const end = Math.min(offset + 512 * 1024, bytes.length)
       const data = Buffer.from(bytes.buffer, bytes.byteOffset + offset, end - offset).toString('base64')
       clearTimeout(current.expiry)
-      if (end === bytes.length) this.video = undefined
-      else current.expiry = setTimeout(() => this.releaseVideo(), 30_000).unref()
+      if (end === bytes.length) this.videos.delete(transferId)
+      else current.expiry = setTimeout(() => this.releaseVideo(transferId), 30_000).unref()
       return { data, total: bytes.length }
     } catch (error) {
-      if (current === this.video) this.releaseVideo()
+      if (current === this.videos.get(transferId)) this.releaseVideo(transferId)
       throw error
     }
   }
 
-  async get(id: string, offset = 0) {
-    let url = this.cache.get(id)
+  async get(id: string, offset = 0, variant: MediaVariant = 'original') {
+    const key = mediaKey(id, variant)
+    let url = this.cache.get(key)
     if (url) {
-      this.cache.delete(id)
-      this.cache.set(id, url)
+      this.cache.delete(key)
+      this.cache.set(key, url)
     } else {
-      if (!this.pending.has(id)) {
-        this.pending.set(id, this.download(id).finally(() => this.pending.delete(id)))
+      if (!this.pending.has(key)) {
+        this.pending.set(key, this.download(id, variant, key).finally(() => this.pending.delete(key)))
       }
-      url = await this.pending.get(id)!
+      url = await this.pending.get(key)!
     }
     if (!Number.isSafeInteger(offset) || offset < 0 || offset >= url.length) throw new Error('图片读取失败')
     return { data: url.slice(offset, offset + imageDownloadChunk), total: url.length }

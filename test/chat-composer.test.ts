@@ -548,3 +548,42 @@ test('detached draft and pending reply previews follow renames and recalls acros
   assert.equal(flow.querySelector('.blockquote').textContent, '消息已撤回')
   assert.equal(posts[0].payload.content, '@member2 ')
 })
+
+test('video handoff waits for the seek, rechecks playback state and ignores stale sessions', async () => {
+  const { switchVideo } = await import('../vendor/chat-core/chat-video.ts')
+  function video() {
+    return {
+      currentTime: 0, readyState: 3, duration: 60, volume: 1, playbackRate: 1, muted: false,
+      paused: true, pause() { this.paused = true }, async play() { this.paused = false },
+      onseeked: undefined as (() => void) | undefined,
+    }
+  }
+  const shown = video()
+  shown.currentTime = 12
+  shown.paused = false
+  const full = video()
+  let commits = 0
+  let active = true
+  function prepare() {
+    switchVideo(shown as unknown as HTMLVideoElement, full as unknown as HTMLVideoElement,
+      () => active, () => { commits++ })
+  }
+  prepare()
+  assert.equal(full.currentTime, 12)
+  assert.equal(commits, 0)
+  Object.assign(shown, { currentTime: 23, paused: true, muted: true, volume: .25, playbackRate: 1.5 })
+  full.onseeked!()
+  assert.equal(full.currentTime, 23)
+  assert.equal(commits, 0)
+  full.onseeked!()
+  assert.equal(commits, 1)
+  assert.deepEqual([full.paused, full.muted, full.volume, full.playbackRate], [true, true, .25, 1.5])
+  shown.currentTime = 30
+  shown.paused = false
+  prepare()
+  active = false
+  full.onseeked!()
+  assert.equal(commits, 1)
+  assert.ok(!shown.paused)
+  assert.ok(full.paused)
+})

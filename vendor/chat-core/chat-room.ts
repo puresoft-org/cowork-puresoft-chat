@@ -1,6 +1,7 @@
 import type { ConversationSummary, Message, MessagePage, ReplyPreview, UserEvents } from './sdk/types.ts'
 import { action, confirmAction, copyText, element, get, icon, markdown } from './chat-view.ts'
-import { attachment, forgetImages, localPreview } from './chat-media.ts'
+import { attachment, forgetImages, localPreview, type MediaItem } from './chat-media.ts'
+import { cardMedia, keepReadyMedia } from './chat-media-sources.ts'
 import { attachmentName, bindMediaMode } from './chat-media-mode.ts'
 import { bindDisclosure, groupTurns, isNotice, receipt } from './chat-turns.ts'
 import { renderMessageText } from './chat-stream.ts'
@@ -254,21 +255,38 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
 
   function renderMedia(gallery: HTMLElement, message: Message, local?: Outgoing) {
     forgetImages(gallery)
-    gallery.replaceChildren(...message.media.map((media, index) => {
-      const save = () => composer.saveSticker(media)
+    const items = message.media.map(media => ({ media, save: () => composer.saveSticker(media) }))
+    const photos = items.filter(item => item.media.kind !== 'video')
+    gallery.replaceChildren(...items.map((item, index) => {
       const preview = local?.sticker?.preview ?? local?.draft.attachments[index]?.preview
-      const photo = attachment(media, inline, save, preview)
-      if (message.media.length === 1 || media.kind === 'video') return photo
+      const photo = attachment(item, inline || message.type === 'sticker', photos, preview)
+      if (items.length === 1 || item.media.kind === 'video') return photo
       const wrap = element('div', 'photoWrap')
-      wrap.append(photo, action('存为表情包', save, 'savePhoto', 'saveSticker'))
+      wrap.append(photo, action('存为表情包', item.save, 'savePhoto', 'saveSticker'))
       return wrap
     }))
+  }
+
+  function renderCards(content: HTMLElement, message: Message) {
+    for (const card of message.extend?.cards ?? []) {
+      if (card.status && card.status !== 'ready') continue
+      const items: MediaItem[] = cardMedia(card).map(media => ({ media }))
+      if (!items.length) continue
+      const block = element('section', 'extendCard')
+      if (card.title) block.append(element('strong', '', card.title))
+      if (card.author) block.append(element('small', '', card.author))
+      const photos = items.filter(item => item.media.kind !== 'video')
+      const gallery = element('div', 'gallery')
+      gallery.append(...items.map(item => attachment(item, true, photos)))
+      block.append(gallery)
+      content.append(block)
+    }
   }
 
   void bindMediaMode(get('#mediaMode'), window.orca.storage, next => {
     inline = next
     for (const { node, message } of rows.values()) {
-      const gallery = node.querySelector<HTMLElement>('.gallery')
+      const gallery = node.querySelector<HTMLElement>('.messageMedia')
       if (gallery) renderMedia(gallery, message)
     }
   })
@@ -318,7 +336,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
     const tools = element('div', 'messageTools')
     if (message.media?.length) {
-      const gallery = element('div', 'gallery')
+      const gallery = element('div', 'gallery messageMedia')
       renderMedia(gallery, message, local)
       content.append(gallery)
       if (message.media.length === 1 && message.media[0].kind !== 'video') {
@@ -330,6 +348,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       renderText(text, message)
       content.append(text)
     }
+    renderCards(content, message)
     // A streaming row keeps its controls while the message object is replaced.
     const current = () => rows.get(message.seq)!.message
     tools.append(action('回复', () => composer.reply(current()), ''))
@@ -351,16 +370,19 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
   function upsert(message: Message, local = outbox.acknowledge(message)) {
     if (local) localRows.delete(local.id)
     // History and a live recall can arrive in either order.
-    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] }
+    if (recalled.has(message.id)) message = { ...message, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [], extend: undefined }
     const old = rows.get(message.seq)
     if (old) {
       if (old.message.status === 'recalled' || Date.parse(old.message.updated_at) > Date.parse(message.updated_at)) return
-      if (old.message.updated_at === message.updated_at && old.message.status === message.status &&
+      message = keepReadyMedia(old.message, message)
+      const sameMedia = JSON.stringify(old.message.media) === JSON.stringify(message.media) &&
+        JSON.stringify(old.message.extend) === JSON.stringify(message.extend)
+      if (sameMedia && old.message.updated_at === message.updated_at && old.message.status === message.status &&
           old.message.content === message.content && old.message.summary === message.summary &&
           JSON.stringify(old.message.mentions) === JSON.stringify(message.mentions) &&
           JSON.stringify(old.message.reply_to) === JSON.stringify(message.reply_to) &&
           old.message.sender.display_name === message.sender.display_name) return
-      if (old.message.status === 'streaming' && message.status !== 'recalled' && message.type === 'text') {
+      if (sameMedia && old.message.status === 'streaming' && message.status !== 'recalled' && message.type === 'text') {
         renderText(old.node.querySelector('.messageText')!, message)
         const quote = old.node.querySelector('.blockquote')
         if (quote && message.reply_to) quote.textContent = quoteLabel(message.reply_to)
@@ -371,7 +393,14 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
     }
     const node = render(message, local)
     node.dataset.seq = String(message.seq)
-    if (old) forgetImages(old.node)
+    if (old) {
+      forgetImages(old.node)
+      if (!isNotice(old.message) && !isNotice(message) && old.message.type === message.type) {
+        old.node.replaceChildren(...Array.from(node.children))
+        old.message = message
+        return
+      }
+    }
     rows.set(message.seq, { message, node, confirmed: !!local })
     if (message.status === 'recalled') {
       composer.recall(message.id)
@@ -540,7 +569,7 @@ export function createRoom(receive: (message: Message) => void, changed: () => v
       recalled.add(data.message_id)
       for (const row of localRows.values()) row.refresh()
       const old = rows.get(data.seq)?.message
-      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [] })
+      if (old && old.id === data.message_id) incoming({ ...old, status: 'recalled', content: '', summary: undefined, mentions: undefined, media: [], extend: undefined })
     },
     typing(data: UserEvents['typing']) {
       if (room?.id !== data.conversation_id || data.user_id === me) return

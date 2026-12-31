@@ -1,6 +1,7 @@
 import type { MediaObject, Sticker } from './sdk/types.ts'
 import { attachmentLimit, checkSticker } from './chat-protocol.ts'
 import { pasteImages, type Attachment } from './chat-attachments.ts'
+import { previewVariant } from './chat-media-sources.ts'
 import { discardAttachments, forgetImages, observeSticker } from './chat-media.ts'
 import { mediaRequest, uploadSticker } from './chat-upload.ts'
 import { action, element, get, toast } from './chat-view.ts'
@@ -88,7 +89,7 @@ export function createStickerPanel(
       tile.setAttribute('aria-label', sticker.label ? '发送表情 ' + sticker.label : '发送表情')
       tile.inert = managing
       tile.disabled = true
-      observeSticker(tile, sticker.media_id)
+      observeSticker(tile, sticker)
       const del = action('删除表情包', () => remove(sticker), 'stickerDelete', 'close')
       cell.append(tile, del)
       grid.append(cell)
@@ -103,7 +104,8 @@ export function createStickerPanel(
       // A fresh signed URL alone shouldn't restart visible animations or interrupt a click.
       const previous = items
       if (previous?.length === next.length && next.every((s, i) =>
-        previous[i].id === s.id && previous[i].media_id === s.media_id && previous[i].label === s.label)) return
+        previous[i].id === s.id && previous[i].media_id === s.media_id && previous[i].label === s.label &&
+        previewVariant(previous[i].media) === previewVariant(s.media))) { items = next; return }
       items = next
       render()
     } catch {

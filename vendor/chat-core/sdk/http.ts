@@ -1,4 +1,4 @@
-import type { MediaInput, MediaObject, MediaUrl, PresignedMedia, PresignRequest } from './types.ts'
+import type { MediaInput, MediaObject, MediaUrl, MediaVariant, PresignedMedia, PresignRequest } from './types.ts'
 
 export const DEFAULT_SERVER = 'https://kr.puresoft.dpdns.org/chat'
 
@@ -91,8 +91,16 @@ export class Http {
     return api.completeMedia(signed.media_id)
   }
 
-  async downloadMedia(api: MediaApi, id: string, maxBytes = 200 * 1024 * 1024, signal?: AbortSignal): Promise<Uint8Array> {
-    const { url } = await api.getMediaUrl(id, signal)
+  async downloadMedia(api: MediaApi, id: string, maxBytes = 200 * 1024 * 1024, signal?: AbortSignal,
+    variant: MediaVariant = 'original'): Promise<Uint8Array> {
+    const links = await api.getMediaUrl(id, signal)
+    // A missing preview must not fill the preview cache with the original.
+    const url = variant === 'preview' ? links.preview_url : links.url
+    if (!url) throw new Error('Media variant unavailable')
+    return this.downloadSigned(url, maxBytes, signal)
+  }
+
+  async downloadSigned(url: string, maxBytes: number, signal?: AbortSignal) {
     const transfer = this.#requestSignal(signal)
     const response = await this.#transfer(url, undefined, undefined, transfer)
     return this.#read(response, maxBytes, transfer)

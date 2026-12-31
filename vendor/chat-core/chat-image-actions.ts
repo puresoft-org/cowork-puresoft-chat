@@ -1,4 +1,3 @@
-// Only the original, decoded image returned by chat.getImageData reaches the lightbox.
 export const imageDataPrefix = /^data:image\/(png|gif|jpeg|webp|heic);base64,/
 
 export function base64Bytes(data: string) {
@@ -33,24 +32,64 @@ function clipboardPng(image: HTMLImageElement): Blob | Promise<Blob> {
   })
 }
 
-export async function copyImage(image: HTMLImageElement) {
+export async function copyImage(image: HTMLImageElement | Promise<HTMLImageElement>) {
   if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    if (image instanceof Promise) void image.catch(() => {})
     throw new Error('当前环境不支持复制图片')
   }
   // Start the write in the user gesture. Observe conversion failures even if
   // the host rejects the clipboard request before reading the promised data.
-  const png = clipboardPng(image)
+  const png = image instanceof Promise ? image.then(clipboardPng) : clipboardPng(image)
   if (png instanceof Promise) void png.catch(() => {})
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
+}
+
+export function downloadName(name: string, extension: string, fallback: string) {
+  const stem = name.split(/[/\\]/).pop()!.replace(/\.[^.]+$/, '').replace(/[<>:"|?*\u0000-\u001f]/g, '_').trim()
+  return (stem || fallback) + '.' + extension
 }
 
 export function saveImage(src: string, name: string) {
   const format = imageDataPrefix.exec(src)?.[1]
   const link = document.createElement('a')
   if (!format || !('download' in link)) throw new Error('当前环境不支持保存图片')
-  const stem = name.split(/[/\\]/).pop()!.replace(/\.[^.]+$/, '').replace(/[<>:"|?*\u0000-\u001f]/g, '_').trim()
   const extension = format === 'jpeg' && /\.jpg$/i.test(name) ? 'jpg' : format
-  link.download = (stem || 'image') + '.' + extension
+  link.download = downloadName(name, extension, 'image')
   link.href = src
   link.click()
+}
+
+// One original per slide. Start fetching immediately and share the same bytes
+// with copy/save, including while the preview is still on screen. Saving an
+// original does not require the browser to support its codec.
+export function originalImage(
+  displayed: HTMLImageElement,
+  load: (() => Promise<string>) | undefined,
+  current: () => boolean,
+) {
+  let bytes: Promise<string> | undefined
+  let decoded: Promise<HTMLImageElement> | undefined
+  function source() {
+    return bytes ??= load!().catch(error => { bytes = undefined; throw error })
+  }
+  function original() {
+    if (!load) return displayed
+    return decoded ??= source().then(async src => {
+      const image = document.createElement('img')
+      image.src = src
+      await image.decode()
+      return image
+    }).catch(error => { decoded = undefined; throw error })
+  }
+  if (load) void Promise.resolve(original()).then(image => {
+    if (current()) displayed.src = image.src
+  }).catch(() => { /* Keep the decoded preview. User actions can retry. */ })
+
+  return {
+    copy: () => copyImage(original()),
+    async save(name: string) {
+      const src = load ? await source() : displayed.src
+      if (current()) saveImage(src, name)
+    },
+  }
 }

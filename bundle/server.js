@@ -1,4 +1,4 @@
-// Puresoft Chat build 7564fade487203b1 1798620235508
+// Puresoft Chat build 3d7bb23a825d5542 1798687054754
 
 // src/server-main.ts
 import { execFile as execFile4 } from "node:child_process";
@@ -12,7 +12,7 @@ import { promisify as promisify3 } from "node:util";
 
 // src/broker.ts
 import { spawn } from "node:child_process";
-import { createHash as createHash2, randomBytes as randomBytes2, randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
+import { createHash as createHash3, randomBytes as randomBytes2, randomUUID as randomUUID4, timingSafeEqual } from "node:crypto";
 import { existsSync } from "node:fs";
 import { chmod as chmod2, mkdir as mkdir2, open as open2, readFile as readFile2, stat as stat2, unlink as unlink2 } from "node:fs/promises";
 import net from "node:net";
@@ -75,6 +75,33 @@ function chatFailure(error) {
 
 // vendor/chat-core/chat-cache.ts
 import { createHash } from "node:crypto";
+
+// vendor/chat-core/chat-media-sources.ts
+function keepReadyMedia(old, incoming) {
+  if (old.id !== incoming.id || old.updated_at !== incoming.updated_at || incoming.status === "recalled") return incoming;
+  function media(previous, next) {
+    return next.map((item) => {
+      if (item.preview_url || item.compression_status && item.compression_status !== "pending") return item;
+      return previous.find((m) => m.id === item.id && m.preview_url) ?? item;
+    });
+  }
+  const merged = { ...incoming };
+  if (old.media?.length && incoming.media?.length) merged.media = media(old.media, incoming.media);
+  if (old.extend?.cards?.length && incoming.extend?.cards?.length) {
+    const cards = incoming.extend.cards.map((card) => {
+      const previous = old.extend?.cards?.find((c) => c.id === card.id);
+      if (!previous) return card;
+      const next = { ...card };
+      if (!card.cover_preview_url && previous.cover_preview_url && (card.cover_media_id ? card.cover_media_id === previous.cover_media_id : card.cover_url === previous.cover_url)) {
+        next.cover_preview_url = previous.cover_preview_url;
+      }
+      if (previous.media && card.media) next.media = media(previous.media, card.media);
+      return next;
+    });
+    merged.extend = { ...incoming.extend, cards };
+  }
+  return merged;
+}
 
 // vendor/chat-core/chat-profiles.ts
 function renameMember(people, room, id, name, fromMessage = false) {
@@ -161,23 +188,48 @@ var fields = [
   "size_bytes",
   "width",
   "height",
-  "duration_ms"
+  "duration_ms",
+  "url",
+  "preview_url",
+  "thumbnail_url",
+  "expires_at",
+  "compression_status",
+  "compressed_mime_type",
+  "compressed_size_bytes",
+  "compressed_width",
+  "compressed_height",
+  "extend",
+  "cards",
+  "platform",
+  "source_url",
+  "resolved_url",
+  "content_type",
+  "author",
+  "text",
+  "cover_media_id",
+  "cover_url",
+  "cover_preview_url",
+  "media_ids",
+  "error"
 ];
 function validMentions(items) {
   return items === void 0 || Array.isArray(items) && items.every((m) => typeof m?.user_id === "string" && typeof m.username === "string" && typeof m.display_name === "string");
 }
 function valid(m) {
-  return typeof m.id === "string" && Number.isSafeInteger(m.seq) && typeof m.content === "string" && (m.summary === void 0 || typeof m.summary === "string") && typeof m.sender.display_name === "string" && typeof m.updated_at === "string" && validMentions(m.mentions) && validMentions(m.reply_to?.mentions) && (!m.reply_to || typeof m.reply_to.content === "string") && Array.isArray(m.media) && m.media.every((item) => typeof item.id === "string");
+  return typeof m.id === "string" && Number.isSafeInteger(m.seq) && typeof m.content === "string" && (m.summary === void 0 || typeof m.summary === "string") && typeof m.sender.display_name === "string" && typeof m.updated_at === "string" && validMentions(m.mentions) && validMentions(m.reply_to?.mentions) && (!m.reply_to || typeof m.reply_to.content === "string") && (!m.extend?.cards || Array.isArray(m.extend.cards) && m.extend.cards.every((card) => typeof card.id === "string" && (!card.media || Array.isArray(card.media) && card.media.every((item) => typeof item.id === "string")))) && Array.isArray(m.media) && m.media.every((item) => typeof item.id === "string");
 }
 function redact(m, id) {
-  if (m.id === id) return { ...m, status: "recalled", content: "", mentions: void 0, summary: void 0, media: [], reply_to: null };
+  if (m.id === id) return { ...m, status: "recalled", content: "", mentions: void 0, summary: void 0, media: [], extend: void 0, reply_to: null };
   return m.reply_to?.id === id ? { ...m, reply_to: { ...m.reply_to, status: "recalled", content: "", mentions: void 0 } } : m;
 }
 function merge(current, incoming) {
   const bySeq = new Map(current.map((m) => [m.seq, m]));
   for (const m of incoming) {
     const old = bySeq.get(m.seq);
-    if (!old || old.status !== "recalled" && (m.status === "recalled" || Date.parse(old.updated_at) <= Date.parse(m.updated_at))) bySeq.set(m.seq, m);
+    if (!old) bySeq.set(m.seq, m);
+    else if (old.status !== "recalled" && (m.status === "recalled" || Date.parse(old.updated_at) <= Date.parse(m.updated_at))) {
+      bySeq.set(m.seq, keepReadyMedia(old, m));
+    }
   }
   let rows = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
   for (const m of rows) if (m.status === "recalled") rows = rows.map((row) => redact(row, m.id));
@@ -295,7 +347,7 @@ var ChatCache = class {
       this.put(room);
     }
     if (m.seq === room.last_seq && (room.last_message?.id !== m.id || room.last_message.status !== "recalled")) {
-      room.last_message = { ...m, content: m.content.slice(0, 180), media: [], reply_to: null };
+      room.last_message = { ...m, content: m.content.slice(0, 180), media: [], extend: void 0, reply_to: null };
     }
     if (m.status === "recalled") this.recall(room.id, m.id);
   }
@@ -348,7 +400,7 @@ var ChatCache = class {
 };
 
 // vendor/chat-core/chat-images.ts
-import { randomUUID } from "node:crypto";
+import { createHash as createHash2, randomUUID } from "node:crypto";
 
 // vendor/chat-core/chat-protocol.ts
 var imageChunk = 60 * 1024;
@@ -582,13 +634,17 @@ async function readClipboardImages(limit, signal) {
 // vendor/chat-core/chat-images.ts
 var maxImage = 25 * 1024 * 1024;
 var cacheBudget = 72 * 1024 * 1024;
+function mediaKey(id, variant) {
+  if (variant !== "preview" && variant !== "original") throw new Error("\u65E0\u6548\u5A92\u4F53\u7248\u672C");
+  return variant + ":" + id;
+}
 var ChatImages = class {
   constructor(client, signal, readImages = readClipboardImages) {
     this.client = client;
     this.signal = signal;
     this.readImages = readImages;
     signal.addEventListener("abort", () => {
-      this.releaseVideo();
+      for (const id of this.videos.keys()) this.releaseVideo(id);
       for (const id of this.uploads.keys()) this.discardUpload(id);
     }, { once: true });
   }
@@ -596,8 +652,9 @@ var ChatImages = class {
   clipboard = /* @__PURE__ */ new Map();
   cache = /* @__PURE__ */ new Map();
   pending = /* @__PURE__ */ new Map();
+  covers = /* @__PURE__ */ new Map();
   size = 0;
-  video;
+  videos = /* @__PURE__ */ new Map();
   async readClipboard(limit) {
     const images = await this.readImages(limit, this.signal);
     this.signal.throwIfAborted();
@@ -682,8 +739,21 @@ var ChatImages = class {
     } else if (imageMime(media) !== mimeType) throw new Error("\u56FE\u7247\u7C7B\u578B\u4E0D\u5339\u914D");
     return this.sendMedia(media, filename, mimeType, kind);
   }
-  async download(id) {
-    const bytes = Buffer.from(await this.client.downloadMedia(id, maxImage));
+  // Some cards have signed links only. Bind them to a local ID when returning
+  // the card so the panel can never ask the worker to fetch an arbitrary URL.
+  bindCover(card) {
+    if (card.cover_media_id || !card.cover_url || card.media?.some((m) => m.url === card.cover_url)) return card;
+    const id = "cover:" + createHash2("sha256").update(card.cover_url).digest("hex");
+    this.covers.delete(id);
+    if (this.covers.size >= 512) this.covers.delete(this.covers.keys().next().value);
+    this.covers.set(id, { original: card.cover_url, preview: card.cover_preview_url });
+    return { ...card, cover_media_id: id };
+  }
+  async download(id, variant, key) {
+    const cover = this.covers.get(id);
+    const coverLink = cover?.[variant];
+    if (cover && !coverLink) throw new Error("\u65E0\u6548\u5C01\u9762\u5730\u5740");
+    const bytes = Buffer.from(coverLink ? await this.client.downloadCover(coverLink, maxImage) : await this.client.downloadMedia(id, maxImage, variant));
     const mime = imageMime(bytes);
     if (!mime) throw new Error("\u56FE\u7247\u683C\u5F0F\u4E0D\u652F\u6301");
     const url = "data:" + mime + ";base64," + bytes.toString("base64");
@@ -692,51 +762,65 @@ var ChatImages = class {
       this.size -= this.cache.get(oldest).length;
       this.cache.delete(oldest);
     }
-    this.cache.set(id, url);
+    this.cache.set(key, url);
     this.size += url.length;
     return url;
   }
-  releaseVideo() {
-    clearTimeout(this.video?.expiry);
-    this.video = void 0;
-  }
-  // The desktop frame can play blobs, but cannot load a remote video URL. Keep at
-  // most one transfer per login and release abandoned previews after a short idle.
-  async videoPart(id, offset) {
-    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("\u65E0\u6548\u89C6\u9891\u504F\u79FB\u91CF");
-    this.signal.throwIfAborted();
-    if (!offset && this.video?.id !== id) {
-      if (this.video && !this.video.expiry) throw new Error("\u6B63\u5728\u4E0B\u8F7D\u53E6\u4E00\u4E2A\u89C6\u9891");
-      this.releaseVideo();
-      this.video = { id, bytes: this.client.downloadMedia(id, videoLimit) };
+  releaseVideo(transferId) {
+    const transfer = this.videos.get(transferId);
+    if (transfer) {
+      clearTimeout(transfer.expiry);
+      this.videos.delete(transferId);
+      transfer.controller.abort();
     }
-    const current = this.video;
-    if (!current || current.id !== id) throw new Error("\u8BF7\u91CD\u65B0\u6253\u5F00\u89C6\u9891");
+    return null;
+  }
+  // Inline and full-screen players may be reading different variants concurrently.
+  // Each reader owns its cursor and cancellation, even across shared workspaces.
+  async videoPart(id, offset, variant = "original", transferId = "legacy:" + variant) {
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("\u65E0\u6548\u89C6\u9891\u504F\u79FB\u91CF");
+    if (!transferId || typeof transferId !== "string" || transferId.length > 64) throw new Error("\u65E0\u6548\u89C6\u9891\u8BF7\u6C42");
+    this.signal.throwIfAborted();
+    const key = mediaKey(id, variant);
+    if (!offset) {
+      this.releaseVideo(transferId);
+      if (this.videos.size >= 3) throw new Error("\u6B63\u5728\u4E0B\u8F7D\u53E6\u4E00\u4E2A\u89C6\u9891");
+      const controller = new AbortController();
+      this.videos.set(transferId, {
+        key,
+        controller,
+        bytes: this.client.downloadMedia(id, videoLimit, variant, controller.signal),
+        expiry: setTimeout(() => this.releaseVideo(transferId), 12e4).unref()
+      });
+    }
+    const current = this.videos.get(transferId);
+    if (!current || current.key !== key) throw new Error("\u8BF7\u91CD\u65B0\u6253\u5F00\u89C6\u9891");
     try {
       const bytes = await current.bytes;
-      this.signal.throwIfAborted();
-      if (current !== this.video || offset >= bytes.length) throw new Error("\u89C6\u9891\u8BFB\u53D6\u5931\u8D25");
+      current.controller.signal.throwIfAborted();
+      if (offset >= bytes.length) throw new Error("\u89C6\u9891\u8BFB\u53D6\u5931\u8D25");
       const end = Math.min(offset + 512 * 1024, bytes.length);
       const data = Buffer.from(bytes.buffer, bytes.byteOffset + offset, end - offset).toString("base64");
       clearTimeout(current.expiry);
-      if (end === bytes.length) this.video = void 0;
-      else current.expiry = setTimeout(() => this.releaseVideo(), 3e4).unref();
+      if (end === bytes.length) this.videos.delete(transferId);
+      else current.expiry = setTimeout(() => this.releaseVideo(transferId), 3e4).unref();
       return { data, total: bytes.length };
     } catch (error) {
-      if (current === this.video) this.releaseVideo();
+      if (current === this.videos.get(transferId)) this.releaseVideo(transferId);
       throw error;
     }
   }
-  async get(id, offset = 0) {
-    let url = this.cache.get(id);
+  async get(id, offset = 0, variant = "original") {
+    const key = mediaKey(id, variant);
+    let url = this.cache.get(key);
     if (url) {
-      this.cache.delete(id);
-      this.cache.set(id, url);
+      this.cache.delete(key);
+      this.cache.set(key, url);
     } else {
-      if (!this.pending.has(id)) {
-        this.pending.set(id, this.download(id).finally(() => this.pending.delete(id)));
+      if (!this.pending.has(key)) {
+        this.pending.set(key, this.download(id, variant, key).finally(() => this.pending.delete(key)));
       }
-      url = await this.pending.get(id);
+      url = await this.pending.get(key);
     }
     if (!Number.isSafeInteger(offset) || offset < 0 || offset >= url.length) throw new Error("\u56FE\u7247\u8BFB\u53D6\u5931\u8D25");
     return { data: url.slice(offset, offset + imageDownloadChunk), total: url.length };
@@ -831,8 +915,13 @@ var Http = class {
     }
     return api2.completeMedia(signed.media_id);
   }
-  async downloadMedia(api2, id, maxBytes = 200 * 1024 * 1024, signal) {
-    const { url } = await api2.getMediaUrl(id, signal);
+  async downloadMedia(api2, id, maxBytes = 200 * 1024 * 1024, signal, variant = "original") {
+    const links = await api2.getMediaUrl(id, signal);
+    const url = variant === "preview" ? links.preview_url : links.url;
+    if (!url) throw new Error("Media variant unavailable");
+    return this.downloadSigned(url, maxBytes, signal);
+  }
+  async downloadSigned(url, maxBytes, signal) {
     const transfer = this.#requestSignal(signal);
     const response = await this.#transfer(url, void 0, void 0, transfer);
     return this.#read(response, maxBytes, transfer);
@@ -1096,7 +1185,7 @@ var PuresoftUserClient = class extends ChatSocket {
     });
     return this.#refreshing = flight;
   }
-  async #request(path, method = "GET", body) {
+  async #request(path, method = "GET", body, signal) {
     const session = this.#session;
     const generation = this.#generation;
     if (!session) throw unauthorized();
@@ -1104,7 +1193,8 @@ var PuresoftUserClient = class extends ChatSocket {
       api + path,
       current.accessToken,
       method,
-      path === "/auth/logout" ? { refresh_token: current.refreshToken || void 0 } : body
+      path === "/auth/logout" ? { refresh_token: current.refreshToken || void 0 } : body,
+      signal
     );
     try {
       return await send(session);
@@ -1209,14 +1299,19 @@ var PuresoftUserClient = class extends ChatSocket {
   async completeMedia(id) {
     return (await this.#request("/media/" + segment(id) + "/complete", "POST", {})).media;
   }
-  getMediaUrl(id) {
-    return this.#request("/media/" + segment(id) + "/url");
+  getMediaUrl(id, signal) {
+    return this.#request("/media/" + segment(id) + "/url", "GET", void 0, signal);
   }
   uploadMedia(input, bytes, thumbnail) {
     return this.#http.uploadMedia(this, input, bytes, thumbnail);
   }
-  downloadMedia(id, maxBytes) {
-    return this.#http.downloadMedia(this, id, maxBytes);
+  downloadMedia(id, maxBytes, variant = "original", signal) {
+    return this.#http.downloadMedia(this, id, maxBytes, signal, variant);
+  }
+  downloadCover(url, maxBytes) {
+    const link = new URL(url);
+    if (link.protocol !== "https:" || link.username || link.password) throw new Error("\u65E0\u6548\u5C01\u9762\u5730\u5740");
+    return this.#http.downloadSigned(url, maxBytes);
   }
   connect() {
     if (!this.#session) throw unauthorized();
@@ -1248,10 +1343,10 @@ var PuresoftUserClient = class extends ChatSocket {
 
 // vendor/chat-core/chat-worker.ts
 var sessionKey = "userSession";
-function panelData(data) {
+function panelData(data, images) {
   return JSON.parse(JSON.stringify(data, (key, value) => {
-    if (key === "url") return "";
-    if (key === "avatar_url" || key === "thumbnail_url") return null;
+    if (key === "cards" && images && Array.isArray(value)) return value.map((card) => images.bindCover(card));
+    if (key === "avatar_url") return null;
     if ([
       "email",
       "key_hint",
@@ -1272,11 +1367,11 @@ function summary(conv) {
   const last = conv.last_message;
   return {
     ...conv,
-    last_message: last && { ...last, content: last.content.slice(0, 180), media: [], reply_to: null }
+    last_message: last && { ...last, content: last.content.slice(0, 180), media: [], extend: void 0, reply_to: null }
   };
 }
-function fitPage(page, forward) {
-  const messages = panelData(page.messages);
+function fitPage(page, forward, images) {
+  const messages = panelData(page.messages, images);
   let size = 0;
   for (let i = 0; i < messages.length; i++) {
     size += Buffer.byteLength(JSON.stringify(messages[forward ? i : messages.length - 1 - i])) + 1;
@@ -1305,7 +1400,7 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
   const streams = /* @__PURE__ */ new Map();
   function post(event) {
     if (stopped) return;
-    orca.panels.post("chat", panelData(event));
+    orca.panels.post("chat", panelData(event, active?.images));
   }
   function flushStreams() {
     streamTimer = void 0;
@@ -1516,7 +1611,7 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
       ws: active.client.state
     });
     if (cache.selected) {
-      data.page = fitPage({ messages: cache.select(cache.selected), has_more: true }, false);
+      data.page = fitPage({ messages: cache.select(cache.selected), has_more: true }, false, active.images);
       if (Buffer.byteLength(JSON.stringify(data)) > 900 * 1024) delete data.page;
     }
     return data;
@@ -1585,21 +1680,21 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
   handle("chat.openDM", (c, { peerId }) => created(c, c.createDM(peerId)));
   handle("chat.createGroup", (c, { title, memberIds }) => created(c, c.createGroup(title, memberIds)));
   handle("chat.addGroupMembers", async (c, { convId, memberIds }) => panelData(await c.addGroupMembers(convId, memberIds)));
-  handle("chat.cachedMessages", (_, { convId }) => fitPage({ messages: active?.cache?.select(convId) ?? [], has_more: true }, false));
-  handle("chat.syncRoom", async (c, { convId, cursor }) => {
+  handle("chat.cachedMessages", (_, { convId }, images) => fitPage({ messages: active?.cache?.select(convId) ?? [], has_more: true }, false, images));
+  handle("chat.syncRoom", async (c, { convId, cursor }, images) => {
     const cache = active?.cache;
     const page = cache ? await cache.align(c, convId, cursor) : await c.listMessages(convId, { limit: 50 });
-    return fitPage(page, false);
+    return fitPage(page, false, images);
   });
-  handle("chat.listMessages", async (c, { convId, ...query }) => {
+  handle("chat.listMessages", async (c, { convId, ...query }, images) => {
     const page = await c.listMessages(convId, query);
     if (active?.client === c && !query.beforeSeq) active.cache?.remember(convId, page.messages);
-    return fitPage(page, query.afterSeq !== void 0);
+    return fitPage(page, query.afterSeq !== void 0, images);
   });
-  handle("chat.sendMessage", async (c, { convId, payload }) => {
+  handle("chat.sendMessage", async (c, { convId, payload }, images) => {
     const message = await c.sendMessage(convId, payload);
     if (active?.client === c) active.cache?.receive(message);
-    return panelData(message);
+    return panelData(message, images);
   });
   handle("chat.recallMessage", async (c, { convId, msgId }) => {
     const message = await c.recallMessage(convId, msgId);
@@ -1631,8 +1726,9 @@ function startChatWorker(orca, create = (options) => new PuresoftUserClient(opti
       media_ids: [id]
     })) : null;
   });
-  handle("chat.getImageData", (_, { mediaId, offset }, images) => images.get(mediaId, offset));
-  handle("chat.getVideoData", (_, { mediaId, offset }, images) => images.videoPart(mediaId, offset));
+  handle("chat.getImageData", (_, { mediaId, offset, variant }, images) => images.get(mediaId, offset, variant));
+  handle("chat.getVideoData", (_, { mediaId, offset, variant, transferId }, images) => images.videoPart(mediaId, offset, variant, transferId));
+  handle("chat.releaseVideo", (_, { transferId }, images) => images.releaseVideo(transferId));
   handle("chat.getVideoUrl", async (c, { mediaId }) => {
     const { url } = await c.getMediaUrl(mediaId);
     const link = new URL(url);
@@ -2129,6 +2225,7 @@ var CHAT_METHODS = [
   "chat.uploadSticker",
   "chat.getImageData",
   "chat.getVideoData",
+  "chat.releaseVideo",
   "chat.getVideoUrl",
   "chat.getWorkspaceContext"
 ];
@@ -2493,7 +2590,7 @@ function resolveUserIdentity() {
 function computeBrokerPipePath(dataDir, userIdentity = resolveUserIdentity(), platform = process.platform) {
   const normalizedDir = platform === "win32" ? resolve(dataDir).toLowerCase() : resolve(dataDir);
   if (platform === "win32") {
-    const hash = createHash2("sha256").update(`${userIdentity}\0${normalizedDir}`).digest("hex").slice(0, 24);
+    const hash = createHash3("sha256").update(`${userIdentity}\0${normalizedDir}`).digest("hex").slice(0, 24);
     return `\\\\.\\pipe\\puresoft-chat-cowork-${hash}`;
   }
   return join2(normalizedDir, "broker.sock");
@@ -3876,8 +3973,8 @@ function parseCliArgs(argv) {
   };
 }
 function resolveBuildIdentity() {
-  const injectedHash = "7564fade487203b1".trim() ? "7564fade487203b1".trim() : "dev";
-  const injectedTime = Number.isFinite(1798620235508) ? 1798620235508 : 0;
+  const injectedHash = "3d7bb23a825d5542".trim() ? "3d7bb23a825d5542".trim() : "dev";
+  const injectedTime = Number.isFinite(1798687054754) ? 1798687054754 : 0;
   const envVersion = process.env.PURESOFT_BROKER_BUILD_VERSION?.trim();
   const envHash = process.env.PURESOFT_BROKER_BUILD_HASH?.trim();
   const envTime = process.env.PURESOFT_BROKER_BUILD_TIME ? Number(process.env.PURESOFT_BROKER_BUILD_TIME) : NaN;

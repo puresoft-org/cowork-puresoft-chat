@@ -41,6 +41,7 @@ export const CHAT_METHODS = [
   'chat.uploadSticker',
   'chat.getImageData',
   'chat.getVideoData',
+  'chat.releaseVideo',
   'chat.getVideoUrl',
   'chat.getWorkspaceContext',
 ] as const

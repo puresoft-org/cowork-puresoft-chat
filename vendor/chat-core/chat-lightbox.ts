@@ -31,7 +31,7 @@ export function isImageCopyShortcut(event: Pick<KeyboardEvent,
     event.ctrlKey !== event.metaKey && event.key.toLowerCase() === 'c'
 }
 
-export function bindLightbox(dialog: HTMLDialogElement, copy: () => void) {
+export function bindLightbox(dialog: HTMLDialogElement, copy: () => void, move?: (step: number) => void) {
   const frame = dialog.querySelector<HTMLElement>('.lightbox-frame')!
   const image = frame.querySelector('img')!
   const button = (name: string) => dialog.querySelector<HTMLButtonElement>('[data-zoom="' + name + '"]')!
@@ -76,6 +76,8 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void) {
     }
     if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return
     switch (e.key) {
+      case 'ArrowLeft': if (!move) return; move(-1); break
+      case 'ArrowRight': if (!move) return; move(1); break
       case '+': case '=': actions.in(); break
       case '-': actions.out(); break
       case '0': actions.reset(); break
@@ -110,7 +112,7 @@ export function bindLightbox(dialog: HTMLDialogElement, copy: () => void) {
   }, { signal })
 
   dialog.addEventListener('pointerdown', e => {
-    if (e.button !== 0 || !(e.target instanceof HTMLElement) || e.target.closest('.lightbox-tools')) return
+    if (e.button !== 0 || !(e.target instanceof HTMLElement) || e.target.closest('.lightbox-tools, .lightbox-step')) return
     e.target.setPointerCapture(e.pointerId)
     const at = point(e)
     pointers.set(e.pointerId, at)

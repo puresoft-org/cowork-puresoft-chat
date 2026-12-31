@@ -104,7 +104,7 @@
           <button data-icon="branch" id="workspace" title="插入当前工作区和分支"></button>
           <button data-icon="at" id="mention" title="提及成员"></button>
           <span class="grow" id="uploadStatus" role="status"></span>
-          <button id="mediaMode" aria-label="显示原图" aria-pressed="false" aria-controls="flow">附件缩略</button>
+          <button id="mediaMode" aria-label="内联预览" aria-pressed="false" aria-controls="flow">附件缩略</button>
           <button data-icon="send" id="send" class="primary" title="发送（Enter），Shift + Enter 换行"></button>
         </div>
       </footer>
@@ -118,11 +118,12 @@
   <dialog id="videoPreview" aria-label="视频预览">
     <header>
       <strong class="grow"></strong>
+      <button class="saveVideo">保存原视频</button>
       <button class="external">外部打开 ↗</button>
       <button data-icon="close" title="关闭预览"></button>
     </header>
     <div role="status"></div>
-    <video controls playsinline autoplay hidden></video>
+    <video controls controlslist="nodownload" playsinline hidden></video>
   </dialog>
   <dialog id="preview" aria-label="图片预览">
     <div class="lightbox-frame"><img alt="图片预览" draggable="false"></div>

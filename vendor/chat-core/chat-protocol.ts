@@ -1,6 +1,6 @@
 import type {
   ConnectionState, ConversationMember, ConversationSummary, Friend, FriendRequest, FriendResponse,
-  Message, MessagePage, MessageQuery, ReadResult, SaveStickerResponse, Sticker, User, UserEvents, UserMessage,
+  MediaVariant, Message, MessagePage, MessageQuery, ReadResult, SaveStickerResponse, Sticker, User, UserEvents, UserMessage,
 } from './sdk/types.ts'
 
 export type Contact = Pick<Friend, 'user_id' | 'username' | 'display_name' | 'type' | 'online'> & { remark?: string }
@@ -101,8 +101,9 @@ declare module 'orca' {
     'chat.saveSticker': { input: { mediaId: string; label?: string }; output: SaveStickerResponse }
     'chat.deleteSticker': { input: { stickerId: string }; output: null }
     'chat.uploadSticker': { input: ImageUpload; output: Sticker | null }
-    'chat.getImageData': { input: { mediaId: string; offset?: number }; output: { data: string; total: number } }
-    'chat.getVideoData': { input: { mediaId: string; offset: number }; output: { data: string; total: number } }
+    'chat.getImageData': { input: { mediaId: string; offset?: number; variant?: MediaVariant }; output: { data: string; total: number } }
+    'chat.getVideoData': { input: { mediaId: string; offset: number; variant?: MediaVariant; transferId?: string }; output: { data: string; total: number } }
+    'chat.releaseVideo': { input: { transferId: string }; output: null }
     'chat.getVideoUrl': { input: { mediaId: string }; output: string }
     'chat.getWorkspaceContext': { output: string }
   }

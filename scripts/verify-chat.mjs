@@ -5,6 +5,13 @@ import { chromium } from 'playwright-core'
 // Mount the shipped app in a sandboxed iframe and exercise the real Cowork
 // postMessage adapter. Control HTTP and push ordering without a live account.
 const html = await readFile(new URL('../bundle/app.html', import.meta.url), 'utf8')
+// Six-second solid-colour WebMs at 32x24 and 64x48 let Chrome really decode,
+// seek and switch clips without a server, codecs package or external tools.
+const webm = async variant => {
+  const bytes = await readFile(new URL('../test/fixtures/' + variant + '.webm', import.meta.url))
+  return { data: bytes.toString('base64'), total: bytes.length }
+}
+const movies = { preview: await webm('preview'), original: await webm('original') }
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-in-memory-clipboard'] })
 const me = { id: 'me', username: 'myself', display_name: '本人', type: 'human' }
 const bot = { user_id: 'bot', username: 'dali_4', display_name: '大力 4 号', type: 'bot' }
@@ -26,6 +33,18 @@ const uploads = []
 const errors = []
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
 const gif = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+const calls = []
+const delayed = new Set()
+const originals = []
+const videoReads = []
+const released = []
+function both(id, kind = 'image') {
+  return {
+    id, kind, url: 'https://media.invalid/' + id, preview_url: 'https://media.invalid/small/' + id,
+    compression_status: 'ready', mime_type: kind === 'video' ? 'video/webm' : 'image/gif',
+    compressed_mime_type: kind === 'video' ? 'video/webm' : 'image/png',
+  }
+}
 function tool(name, args) {
   switch (name) {
     case 'getCachedBootstrap': return null
@@ -40,11 +59,25 @@ function tool(name, args) {
     case 'markRead': return { last_read_seq: args.seq }
     case 'setVisibility':
     case 'sendTyping': return true
-    case 'listStickers': return [{ id: 'sticker', media_id: 'sticker-media', label: '贴纸' }]
+    case 'listStickers': return [{ id: 'sticker', media_id: 'sticker-media', label: '贴纸', media: both('sticker-media', 'sticker') }]
     case 'getImageData': {
-      const data = args.mediaId === 'motion' ? gif : png
-      return { data, total: data.length }
+      calls.push(args)
+      const data = args.variant === 'preview'
+        ? args.mediaId === 'still' ? gif : png
+        : args.mediaId === 'still' ? png : gif
+      const result = { data, total: data.length }
+      if (args.variant === 'original' && delayed.has(args.mediaId)) {
+        return new Promise(resolve => originals.push({ ...args, finish: () => resolve(result) }))
+      }
+      return result
     }
+    case 'getVideoUrl': return 'https://media.invalid/movie'
+    case 'getVideoData': {
+      calls.push(args)
+      if (args.variant === 'preview') return movies.preview
+      return new Promise(resolve => videoReads.push({ ...args, finish: () => resolve(movies.original) }))
+    }
+    case 'releaseVideo': released.push(args.transferId); return null
     case 'uploadAttachment': return new Promise(resolve => uploads.push({ ...args, resolve }))
     case 'sendMessage': return new Promise((resolve, reject) => posts.push({ ...args, resolve, reject }))
     default: errors.push('Unexpected RPC ' + name)
@@ -159,6 +192,7 @@ try {
   await app.locator('#express').click()
   await app.locator('#stickerTab').click()
   await app.locator('.stickerTile').click()
+  assert.equal(calls.find(r => r.mediaId === 'sticker-media').variant, 'preview')
   const sticker = await pending(posts, 2)
   assert.equal(sticker.payload.type, 'sticker')
   assert.equal(await input.inputValue(), '@🦐哥 ')
@@ -223,8 +257,8 @@ try {
   const message = {
     ...first, id: 'incoming', seq: 5, content: '', type: 'image', sender_id: peer.user_id,
     sender: { ...peer, id: peer.user_id }, media: [
-      { id: 'still', kind: 'image', filename: 'still.png', mime_type: 'image/png' },
-      { id: 'motion', kind: 'image', filename: 'motion.gif', mime_type: 'image/gif' },
+      { ...both('still'), filename: 'still.png', mime_type: 'image/png' },
+      { ...both('motion'), filename: 'motion.gif' },
     ],
   }
   await push({ event: 'message.new', data: { conversation_id: group.id, message } })
@@ -245,19 +279,53 @@ try {
     await page.keyboard.press('Escape')
     await preview.waitFor({ state: 'hidden' })
   }
+  delayed.add('still')
   await gallery.locator('.fileTile').first().click()
+  const full = preview.locator('img')
+  const firstRead = await pending(originals, 0)
+  assert.equal(firstRead.mediaId, 'still')
+  assert.equal(await full.getAttribute('src'), gif)
+  await full.evaluate(image => { window.photo = image })
+  firstRead.finish()
+  await preview.locator('img[src^="data:image/png"]').waitFor()
+  assert.ok(await full.evaluate(image => window.photo === image))
+  delayed.delete('still')
   await preview.getByRole('button', { name: '存为表情包' }).waitFor()
   await preview.getByRole('button', { name: '放大' }).click()
   await checkCopy(() => copy.click(), 10)
   await app.locator('#mediaMode').click()
-  await gallery.locator('.photo').last().click()
+  await gallery.locator('.photo img').nth(1).waitFor()
+  assert.deepEqual(await gallery.locator('.photo img').evaluateAll(nodes => nodes.map(img => img.src)), [gif, png])
+  delayed.add('motion')
+  const motion = gallery.locator('.photo').last()
+  await motion.click()
+  const stale = await pending(originals, 1)
+  assert.equal(await full.getAttribute('src'), png)
+  await page.keyboard.press('ArrowLeft')
+  await preview.getByRole('button', { name: '下一张' }).waitFor()
+  await preview.locator('img[src^="data:image/png"]').waitFor()
+  stale.finish()
+  await preview.getByRole('button', { name: '下一张' }).click()
+  const saving = await pending(originals, 2)
   await copy.waitFor()
   const download = page.waitForEvent('download')
   await preview.getByRole('button', { name: '保存图片' }).click()
+  assert.equal(await full.getAttribute('src'), png)
+  saving.finish()
   const saved = await download
   assert.equal(saved.suggestedFilename(), 'motion.gif')
   assert.deepEqual(await readFile(await saved.path()), Buffer.from(gif.split(',')[1], 'base64'))
-  await checkCopy(() => page.keyboard.press('Control+c'), 1)
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
+  await motion.click()
+  const copyingOriginal = await pending(originals, 3)
+  assert.equal(await full.getAttribute('src'), png)
+  await checkCopy(async () => {
+    await page.keyboard.press('Control+c')
+    await preview.getByText('复制中…').waitFor()
+    copyingOriginal.finish()
+  }, 1)
+  delayed.delete('motion')
   await gallery.locator('.photo').first().click()
   await copy.waitFor()
   await page.setViewportSize({ width: 280, height: 640 })
@@ -279,6 +347,76 @@ try {
   await checkCopy(() => page.keyboard.press('Meta+c'), 10)
   assert.ok(await input.evaluate(el => el.dispatchEvent(new KeyboardEvent('keydown',
     { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }))))
+  const card = {
+    id: 'card', status: 'ready', kind: 'social_link', title: '图集', cover_media_id: 'cover',
+    cover_url: 'https://media.invalid/cover', media: [{ ...both('album'), preview_url: undefined }],
+  }
+  const single = { ...message, seq: 6, id: 'card-row', media: [{ ...both('single'), preview_url: undefined,
+    compression_status: 'pending' }], extend: { cards: [card] } }
+  await push({ event: 'message.new', data: { conversation_id: group.id, message: single } })
+  const row = flow.locator('article[data-seq="6"]')
+  await row.locator('img[src^="data:image/gif"]').nth(2).waitFor()
+  await row.evaluate(el => { window.cardRow = el })
+  // A compression update need not change updated_at, text or status.
+  const ready = { ...single, media: [both('single')], extend: { cards: [
+    { ...card, cover_preview_url: 'https://media.invalid/small/cover', media: [both('album')] },
+  ] } }
+  await push({ event: 'message.update', data: { conversation_id: group.id, message: ready } })
+  for (const id of ['single', 'cover', 'album']) {
+    await row.locator('[data-id="' + id + '"] img[src^="data:image/png"]').waitFor()
+    assert.deepEqual(calls.filter(r => r.mediaId === id).map(r => r.variant), ['original', 'preview'])
+  }
+  assert.ok(await row.evaluate(el => el === window.cardRow))
+  await row.locator('.extendCard .photo').first().click()
+  await preview.locator('img[src^="data:image/gif"]').waitFor()
+  await page.keyboard.press('Escape')
+  const movie = { ...message, seq: 7, id: 'movie', type: 'video', media: [both('movie', 'video')] }
+  await push({ event: 'message.new', data: { conversation_id: group.id, message: movie } })
+  const inline = flow.locator('article[data-seq="7"] .inlineVideo')
+  await inline.scrollIntoViewIfNeeded()
+  await inline.locator('video[src]').waitFor()
+  assert.equal(await inline.locator('video').evaluate(async video => {
+    if (!video.videoWidth) await new Promise(resolve => video.addEventListener('loadedmetadata', resolve, { once: true }))
+    return video.videoWidth
+  }), 32)
+  assert.deepEqual(calls.filter(r => r.mediaId === 'movie').map(r => r.variant), ['preview'])
+  const player = app.locator('#videoPreview[open] video')
+  const untilVideo = async condition => {
+    for (let attempt = 0; attempt < 100; attempt++) {
+      if (await player.evaluate(condition)) return
+      await page.waitForTimeout(20)
+    }
+    assert.fail('Unexpected video state for ' + condition)
+  }
+  await inline.click()
+  const original = await pending(videoReads, 0)
+  await untilVideo(v => v.videoWidth === 32 && !v.paused && v.currentTime > 0)
+  await player.evaluate(v => { v.pause(); v.currentTime = 2; v.volume = .35; v.muted = true; v.playbackRate = 1.25 })
+  const savingMovie = page.waitForEvent('download')
+  await app.getByRole('button', { name: '保存原视频' }).click()
+  original.finish()
+  const movieFile = await savingMovie
+  assert.equal(movieFile.suggestedFilename(), 'video.webm')
+  assert.deepEqual(await readFile(await movieFile.path()), Buffer.from(movies.original.data, 'base64'))
+  await untilVideo(v => v.videoWidth === 64)
+  assert.deepEqual(await player.evaluate(v => [v.paused, v.currentTime, v.volume, v.muted, v.playbackRate]),
+    [true, 2, .35, true, 1.25])
+  await page.keyboard.press('Escape')
+  await player.waitFor({ state: 'hidden' })
+  await inline.click()
+  const interrupted = await pending(videoReads, 1)
+  await page.keyboard.press('Escape')
+  await player.waitFor({ state: 'hidden' })
+  assert.equal(await pending(released, 0), interrupted.transferId)
+  await inline.click()
+  const playing = await pending(videoReads, 2)
+  interrupted.finish()
+  await untilVideo(v => v.videoWidth === 32 && v.currentTime > .2 && !v.paused)
+  playing.finish()
+  await untilVideo(v => v.videoWidth === 64 && v.currentTime >= .2 && !v.paused)
+  await page.keyboard.press('Escape')
+  await app.locator('#videoPreview video:not([src])').waitFor({ state: 'attached' })
+
   await gallery.locator('.photo').last().click()
   await copy.evaluate(() => {
     navigator.clipboard.write = () => new Promise((_, reject) => {
@@ -295,6 +433,7 @@ try {
   assert.equal(await app.locator('.roomHead .avatar, #flow .avatar').count(), 0)
   assert.deepEqual(errors, [])
   console.log('PASS: bundled Cowork iframe, avatar-free headers, sender mentions, folding, nickname previews, IME, ACK ordering, retries, room drafts, stickers, multi-image and video sends')
+  console.log('PASS: dual media, same-time WS refresh, card covers and albums, slide changes, delayed clipboard/save, video swap, seek, audio state and cancellation')
   console.log('PASS: attachment and inline lightbox, PNG clipboard, GIF conversion and original download, Ctrl+C / Cmd+C, text selection, denied clipboard and narrow layout')
 } finally {
   await browser.close()

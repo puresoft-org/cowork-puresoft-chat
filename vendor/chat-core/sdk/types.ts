@@ -34,11 +34,22 @@ export interface MediaInput {
   duration_ms?: number
 }
 
-export interface MediaObject extends Required<MediaInput> {
+export type MediaVariant = 'original' | 'preview'
+
+export interface MediaLinks {
+  url: string
+  preview_url?: string
+  thumbnail_url: string | null
+  compression_status?: 'pending' | 'ready' | 'skipped' | 'failed'
+  compressed_mime_type?: string
+  compressed_size_bytes?: number
+  compressed_width?: number
+  compressed_height?: number
+}
+
+export interface MediaObject extends Required<MediaInput>, MediaLinks {
   id: string
   size_bytes: number
-  url: string
-  thumbnail_url: string | null
   expires_at: string
 }
 
@@ -70,9 +81,7 @@ export interface PresignedMedia {
   expires_in: number
 }
 
-export interface MediaUrl {
-  url: string
-  thumbnail_url: string | null
+export interface MediaUrl extends MediaLinks {
   expires_in: number
 }
 
@@ -97,6 +106,27 @@ export interface ReplyPreview extends Pick<Message, 'id' | 'seq' | 'sender_id' |
   sender_name: string
 }
 
+export interface ExtendCard {
+  id: string
+  kind: 'social_link'
+  platform: 'douyin' | 'xiaohongshu'
+  status: 'pending' | 'ready' | 'failed'
+  source_url: string
+  resolved_url?: string
+  content_type?: 'images' | 'video' | 'article'
+  title?: string
+  text?: string
+  author?: string
+  duration_ms?: number
+  cover_media_id?: string
+  cover_url?: string | null
+  cover_preview_url?: string | null
+  media_ids?: string[]
+  media?: MediaObject[]
+  error?: string
+  updated_at?: string
+}
+
 export interface Message {
   id: string
   conversation_id: string
@@ -108,6 +138,7 @@ export interface Message {
   content: string
   summary?: string
   media: MediaObject[]
+  extend?: { cards?: ExtendCard[] } | null
   reply_to_id: string | null
   reply_to: ReplyPreview | null
   mentions?: MessageMention[]

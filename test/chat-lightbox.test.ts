@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
-import { copyImage, saveImage } from '../vendor/chat-core/chat-image-actions.ts'
+import { setImmediate } from 'node:timers/promises'
+import { copyImage, originalImage, saveImage } from '../vendor/chat-core/chat-image-actions.ts'
 import { isImageCopyShortcut } from '../vendor/chat-core/chat-lightbox.ts'
 
 const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAoAAAAKCAIAAAACUFjqAAAAEklEQVR4nGNoWL0MD2IYlcaGAPMNtaW1v1hDAAAAAElFTkSuQmCC'
@@ -109,4 +110,57 @@ test('save keeps the original data and derives a safe extension from the image',
   saveImage(png, '')
   assert.throws(() => saveImage('data:text/html;base64,QQ==', 'a.html'))
   assert.deepEqual(downloads, [[gif, '表情.gif'], [png, 'shot_.png'], [png, 'image.png']])
+})
+
+test('copy and save wait for the original even before the lightbox has upgraded', async t => {
+  const writes = clipboard(t)
+  const downloads: string[] = []
+  let finish!: (src: string) => void
+  let decode!: () => void
+  replaceGlobal(t, 'document', { createElement(tag: string) {
+    if (tag === 'a') return { download: '', href: '', click() { downloads.push(this.href) } }
+    return { ...image(''), decode: () => new Promise<void>(resolve => { decode = resolve }) }
+  } })
+  const shown = image(gif)
+  let count = 0
+  const actions = originalImage(shown, () => {
+    count++
+    return new Promise(resolve => { finish = resolve })
+  }, () => true)
+  const copying = actions.copy()
+  assert.equal(writes.length, 1)
+  const saving = actions.save('photo.png')
+  assert.deepEqual(downloads, [])
+  finish(png)
+  await saving
+  assert.deepEqual(downloads, [png])
+  assert.equal(shown.src, gif)
+  decode()
+  await copying
+  assert.deepEqual(Buffer.from(await (await writes[0]).arrayBuffer()), Buffer.from(png.split(',')[1], 'base64'))
+  assert.equal(shown.src, png)
+  assert.equal(count, 1)
+})
+
+test('a late decode cannot replace a new slide or a closed lightbox, and decode errors preserve the preview', async t => {
+  let finish!: () => void
+  let fail!: () => void
+  replaceGlobal(t, 'document', { createElement: () => ({
+    ...image(''), decode: () => new Promise<void>((resolve, reject) => { finish = resolve; fail = reject }),
+  }) })
+  const shown = image(gif)
+  let current = true
+  originalImage(shown, async () => png, () => current)
+  await setImmediate()
+  current = false
+  shown.src = 'another slide'
+  finish()
+  await setImmediate()
+  assert.equal(shown.src, 'another slide')
+  shown.src = gif
+  originalImage(shown, async () => png, () => true)
+  await setImmediate()
+  fail()
+  await setImmediate()
+  assert.equal(shown.src, gif)
 })

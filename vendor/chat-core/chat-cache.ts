@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { StorageApi } from 'orca'
+import { keepReadyMedia } from './chat-media-sources.ts'
 import { backfillMember, updateMessageProfile, updateFriend, updateUser } from './chat-profiles.ts'
 import type { Contact } from './chat-protocol.ts'
 import type { ConversationSummary, Friend, Message, MessagePage, User, UserProfileUpdate } from './sdk/types.ts'
@@ -14,14 +15,17 @@ type Snapshot = {
   messages: [string, Message[]][]
 }
 
-// Only display fields. The worker downloads images by id, never by a saved
-// URL. Tuples let us whitelist JSON keys even when room ids are arbitrary.
+// Keep both versions for rendering. The worker renews signed URLs by ID on download.
+// Tuples let us whitelist JSON keys even when room ids are arbitrary.
 const fields = [
   'version', 'me', 'rooms', 'messages', 'selected', 'id', 'username', 'display_name', 'type',
   'user_id', 'title', 'members', 'role', 'online', 'last_message', 'last_read_seq', 'last_seq',
   'unread_count', 'conversation_id', 'client_msg_id', 'seq', 'sender_id', 'sender', 'created_at', 'updated_at',
   'status', 'content', 'summary', 'mentions', 'reply_to', 'sender_name', 'media', 'kind', 'filename', 'mime_type',
-  'size_bytes', 'width', 'height', 'duration_ms',
+  'size_bytes', 'width', 'height', 'duration_ms', 'url', 'preview_url', 'thumbnail_url', 'expires_at',
+  'compression_status', 'compressed_mime_type', 'compressed_size_bytes', 'compressed_width', 'compressed_height',
+  'extend', 'cards', 'platform', 'source_url', 'resolved_url', 'content_type', 'author', 'text',
+  'cover_media_id', 'cover_url', 'cover_preview_url', 'media_ids', 'error',
 ]
 
 function validMentions(items: Message['mentions']) {
@@ -35,11 +39,13 @@ function valid(m: Message) {
     typeof m.sender.display_name === 'string' && typeof m.updated_at === 'string' &&
     validMentions(m.mentions) && validMentions(m.reply_to?.mentions) &&
     (!m.reply_to || typeof m.reply_to.content === 'string') &&
+    (!m.extend?.cards || (Array.isArray(m.extend.cards) && m.extend.cards.every(card =>
+      typeof card.id === 'string' && (!card.media || Array.isArray(card.media) && card.media.every(item => typeof item.id === 'string'))))) &&
     Array.isArray(m.media) && m.media.every(item => typeof item.id === 'string')
 }
 
 function redact(m: Message, id: string): Message {
-  if (m.id === id) return { ...m, status: 'recalled', content: '', mentions: undefined, summary: undefined, media: [], reply_to: null }
+  if (m.id === id) return { ...m, status: 'recalled', content: '', mentions: undefined, summary: undefined, media: [], extend: undefined, reply_to: null }
   return m.reply_to?.id === id
     ? { ...m, reply_to: { ...m.reply_to, status: 'recalled', content: '', mentions: undefined } } : m
 }
@@ -48,8 +54,10 @@ function merge(current: Message[], incoming: Message[]) {
   const bySeq = new Map(current.map(m => [m.seq, m]))
   for (const m of incoming) {
     const old = bySeq.get(m.seq)
-    if (!old || (old.status !== 'recalled' && (m.status === 'recalled' ||
-        Date.parse(old.updated_at) <= Date.parse(m.updated_at)))) bySeq.set(m.seq, m)
+    if (!old) bySeq.set(m.seq, m)
+    else if (old.status !== 'recalled' && (m.status === 'recalled' || Date.parse(old.updated_at) <= Date.parse(m.updated_at))) {
+      bySeq.set(m.seq, keepReadyMedia(old, m))
+    }
   }
   let rows = [...bySeq.values()].sort((a, b) => a.seq - b.seq)
   for (const m of rows) if (m.status === 'recalled') rows = rows.map(row => redact(row, m.id))
@@ -178,7 +186,7 @@ export class ChatCache {
       this.put(room)
     }
     if (m.seq === room.last_seq && (room.last_message?.id !== m.id || room.last_message.status !== 'recalled')) {
-      room.last_message = { ...m, content: m.content.slice(0, 180), media: [], reply_to: null }
+      room.last_message = { ...m, content: m.content.slice(0, 180), media: [], extend: undefined, reply_to: null }
     }
     if (m.status === 'recalled') this.recall(room.id, m.id)
   }

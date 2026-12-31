@@ -3,7 +3,7 @@ import { Http, PuresoftError, segment, serverBase } from './http.ts'
 import { ChatSocket, type SocketOptions } from './socket.ts'
 import type {
   AuthTokens, BotDetail, ConversationMember, ConversationSummary, Friend, FriendRequests, FriendResponse,
-  LoginResult, MediaInput, MediaObject, MediaUrl, Message, MessagePage, MessageQuery, PresignedMedia,
+  LoginResult, MediaInput, MediaObject, MediaUrl, MediaVariant, Message, MessagePage, MessageQuery, PresignedMedia,
   PresignRequest, ReadResult, SaveStickerResponse, SessionPlatform, Sticker, User, UserEvents, UserMessage, UserSession,
 } from './types.ts'
 
@@ -90,12 +90,12 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
     return this.#refreshing = flight
   }
 
-  async #request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  async #request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
     const session = this.#session
     const generation = this.#generation
     if (!session) throw unauthorized()
     const send = (current: UserSession) => this.#http.request<T>(api + path, current.accessToken, method,
-      path === '/auth/logout' ? { refresh_token: current.refreshToken || undefined } : body)
+      path === '/auth/logout' ? { refresh_token: current.refreshToken || undefined } : body, signal)
     try { return await send(session) }
     catch (error) {
       if (!(error instanceof PuresoftError) || error.status !== 401 ||
@@ -208,14 +208,22 @@ export class PuresoftUserClient extends ChatSocket<UserEvents> {
     return (await this.#request<{ media: MediaObject }>('/media/' + segment(id) + '/complete', 'POST', {})).media
   }
 
-  getMediaUrl(id: string) { return this.#request<MediaUrl>('/media/' + segment(id) + '/url') }
+  getMediaUrl(id: string, signal?: AbortSignal) {
+    return this.#request<MediaUrl>('/media/' + segment(id) + '/url', 'GET', undefined, signal)
+  }
 
   uploadMedia(input: MediaInput, bytes: Uint8Array, thumbnail?: { bytes: Uint8Array; mime_type: string }) {
     return this.#http.uploadMedia(this, input, bytes, thumbnail)
   }
 
-  downloadMedia(id: string, maxBytes?: number) {
-    return this.#http.downloadMedia(this, id, maxBytes)
+  downloadMedia(id: string, maxBytes?: number, variant: MediaVariant = 'original', signal?: AbortSignal) {
+    return this.#http.downloadMedia(this, id, maxBytes, signal, variant)
+  }
+
+  downloadCover(url: string, maxBytes: number) {
+    const link = new URL(url)
+    if (link.protocol !== 'https:' || link.username || link.password) throw new Error('无效封面地址')
+    return this.#http.downloadSigned(url, maxBytes)
   }
 
   connect() {
